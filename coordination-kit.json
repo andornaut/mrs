@@ -1,0 +1,8 @@
+{
+  "schema": 1,
+  "project": {
+    "id": "mrs",
+    "roles": ["maintainer"]
+  },
+  "review": "off"
+}
