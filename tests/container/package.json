@@ -2,11 +2,10 @@
   "name": "project-check-tools",
   "private": true,
   "dependencies": {
-    "markdownlint-cli2": "0.24.2"
+    "markdownlint-cli2": "0.25.0"
   },
   "overrides": {
-    "markdownlint-cli2@0.24.0": {
-      "markdownlint": "0.42.1",
+    "markdownlint-cli2": {
       "katex": "0.19.1"
     }
   }
