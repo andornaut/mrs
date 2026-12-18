@@ -4,6 +4,13 @@ coverage.txt
 /.coordination-kit/
 /node_modules/
 
+# Project skills are committed in .agents/skills, and .claude/skills is a
+# committed link to them. Everything else in both directories is machine-local.
+/.agents/*
+!/.agents/skills/
+/.claude/*
+!/.claude/skills
+
 # AI agent instructions, local only. Named here as well as in the global
 # ignore, which a session working from a fresh clone does not have.
 AGENTS.md
