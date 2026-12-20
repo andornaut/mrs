@@ -9,8 +9,9 @@ Run the project's pinned Coordination Kit CLI as `ck`
 ([CLI helper](https://github.com/andornaut/coordination-kit/blob/main/docs/guides/getting-started.md#define-the-cli-helper))
 from the primary checkout, or name it with `--root` or `COORDINATION_KIT_ROOT`.
 [Commands](https://github.com/andornaut/coordination-kit/blob/main/docs/reference/commands.md)
-gives syntax and output. Recovery reuses the current binding only; a replacement conversation or
-a harness transfer needs separate approval for its exact scope.
+gives syntax and output. Recovery reuses the current binding only. A replacement conversation
+needs approval. A user-requested handoff authorizes all its phases for the selected roles and
+destination harness.
 
 This skill covers a role's identity only. Start, resume and verify native sessions with the
 workspace's session launcher. Resolve roles, harnesses, bound conversations, working directories
@@ -55,25 +56,26 @@ Follow [move roles between harnesses](https://github.com/andornaut/coordination-
 Recheck `ck handoff show ID` before each step. Report readiness, acceptance and completion
 separately.
 
-The target session drives the handoff.
+A handoff can start from either harness. The target drives it through completion without further
+phase approvals.
 
-1. **Open.** The coordinator opens it with `ck handoff open --harness HARNESS ADDRESS...`; omit
-   the addresses only when every role not on the target is authorized. Preparing activates
-   nothing.
-2. **Join.** Each target session, started with the session launcher, runs `ck role join ADDRESS`,
-   which records it as the role's target. Another target is `handoff-target-bound`; take over only
-   an ended one, with `--replace`.
-3. **Ask.** While the source is live and before anyone marks the role ready, the target asks it
-   once for a handoff note with `ck msg send --to ADDRESS`. The source records each blocker with
-   `ck work block WORK --reason TEXT`, sends the note to its own address with
-   `ck msg send --to ADDRESS --key handoff-note-ID` (its next action and the inbox IDs that
-   matter), leaves it open, then parks with `ck handoff ready`. `fromConversation` tells the two
-   sides' messages apart.
-4. **Wait.** The target runs `ck handoff wait ID --until ready --timeout 10m`. It runs
-   `ck handoff ready ADDRESS` only after ascertaining that the source session has ended. A timeout
-   alone is insufficient.
-5. **Send and complete.** The target rechecks scope and bindings, then runs `ck handoff send ID`
-   and `ck handoff complete ID`, which starts its session. It collects the note with
-   `ck msg inbox`, rebuilds the role's state and resumes only approved work.
-6. **Cancel.** `ck handoff cancel ID`, from the coordinator, keeps each role on its source;
-   quiesce and reconcile target work first.
+1. **Open.** A bound source runs `ck handoff open --harness HARNESS ADDRESS...` directly. A new
+   unbound target uses Workspace Kit's authorized operator-context opener outside agent ancestry.
+   Omit the addresses only when every role not on the target is authorized.
+2. **Join.** Launch only the selected targets with Workspace Kit. Each runs `ck role join ADDRESS`
+   (Vibe joins through its native startup hook). Verify the recorded target conversation and
+   frontend. Another target is `handoff-target-bound`; take over only a verified ended target
+   within the authorized scope, with `--replace`.
+3. **Park.** Inspect durable work, questions, holds, originals and worktrees. Request a source note
+   only for ephemeral information needed to recover state. If available, the source records that
+   information before parking, using `ck msg send --to ADDRESS --key handoff-note-ID --body-file FILE` and leaving
+   it open. The source stops starting work, parks its workers and runs `ck handoff ready` at a
+   safe boundary. An unavailable source needs no response or credits. Workspace Kit verifies
+   that the exact source has ended or is safely parked before the target runs
+   `ck handoff ready ADDRESS` for its own role. Use an authorized operator context for other
+   roles. A timeout, exhausted quota or missing visibility alone does not establish safe parking.
+4. **Send and complete.** Wait for each role's readiness and verified target. Recheck scope and
+   bindings, then run `ck handoff send ID` and `ck handoff complete ID`. The target collects its
+   inbox, rebuilds its state and resumes approved work within existing holds and question gates.
+5. **Cancel.** If an authorized cancellation is needed, quiesce and reconcile target work first.
+   `ck handoff cancel ID` from a bound session or the operator keeps each role on its source.
