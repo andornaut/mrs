@@ -1,6 +1,6 @@
 ---
 name: coordination-session
-description: Bind, recover (repair) or replace a Coordination Kit role's session, or hand roles between Claude and Codex (prepare, send, complete, cancel). Use when a role's session starts, resumes, has ended, or must move harness. Not for inbox wakes or work (coordination-lifecycle).
+description: Bind, recover (repair) or replace a Coordination Kit role's session, or hand roles between supported harnesses (prepare, send, complete, cancel). Use when a role's session starts, resumes, has ended, or must move harness. Not for inbox wakes or work (coordination-lifecycle).
 ---
 
 # Coordination session
@@ -25,7 +25,8 @@ holds throughout.
 In the role's `cwd`, its app's primary checkout, run `ck role join ADDRESS` once
 ([role join](https://github.com/andornaut/coordination-kit/blob/main/docs/reference/commands.md#role-join)).
 A role bound to another conversation is refused: recover, replace or hand it off. Claude subagents
-and Codex child threads act as their parent's role and never join.
+and Codex child threads act as their parent's role and never join. Mistral Vibe uses the Workspace Kit main-session hook to join with verified native identity.
+The presence marker alone grants no authority.
 
 ## Recover (repair)
 
@@ -54,16 +55,25 @@ Follow [move roles between harnesses](https://github.com/andornaut/coordination-
 Recheck `ck handoff show ID` before each step. Report readiness, acceptance and completion
 separately.
 
-1. **Prepare.** Open with `ck handoff open --harness HARNESS ADDRESS...`; omit the addresses only
-   when every role not on the target is authorized. Each source records each blocker with
-   `ck work block WORK --reason TEXT`, sends one message to its own address with its next action
-   and the inbox IDs that matter, leaves it open, then parks with `ck handoff ready` (for an ended
-   source, `ck handoff ready ADDRESS` from another session). Preparing activates nothing.
-2. **Send.** Once every role is ready, `ck handoff send ID` marks the handoff sent; it starts no
-   session. Each target session, started with the session launcher, runs `ck role join ADDRESS`
-   and stays idle. Native presence or a delivered notice is not acceptance.
-3. **Complete.** Recheck scope, bindings and acceptance, then `ck handoff complete ID`. Each target
-   runs `ck role join`, collects its handoff message with `ck msg inbox`, rebuilds the role's state
-   and resumes only approved work.
-4. **Cancel.** `ck handoff cancel ID` keeps each role on its source; quiesce and reconcile target
-   work first.
+The target session drives the handoff.
+
+1. **Open.** The coordinator opens it with `ck handoff open --harness HARNESS ADDRESS...`; omit
+   the addresses only when every role not on the target is authorized. Preparing activates
+   nothing.
+2. **Join.** Each target session, started with the session launcher, runs `ck role join ADDRESS`,
+   which records it as the role's target. Another target is `handoff-target-bound`; take over only
+   an ended one, with `--replace`.
+3. **Ask.** While the source is live and before anyone marks the role ready, the target asks it
+   once for a handoff note with `ck msg send --to ADDRESS`. The source records each blocker with
+   `ck work block WORK --reason TEXT`, sends the note to its own address with
+   `ck msg send --to ADDRESS --key handoff-note-ID` (its next action and the inbox IDs that
+   matter), leaves it open, then parks with `ck handoff ready`. `fromConversation` tells the two
+   sides' messages apart.
+4. **Wait.** The target runs `ck handoff wait ID --until ready --timeout 10m`. It runs
+   `ck handoff ready ADDRESS` only after ascertaining that the source session has ended. A timeout
+   alone is insufficient.
+5. **Send and complete.** The target rechecks scope and bindings, then runs `ck handoff send ID`
+   and `ck handoff complete ID`, which starts its session. It collects the note with
+   `ck msg inbox`, rebuilds the role's state and resumes only approved work.
+6. **Cancel.** `ck handoff cancel ID`, from the coordinator, keeps each role on its source;
+   quiesce and reconcile target work first.

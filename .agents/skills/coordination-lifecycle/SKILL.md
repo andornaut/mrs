@@ -14,6 +14,9 @@ scope and ask the user for their decisions.
 
 ## Handle an inbox wake
 
+Mistral roles use manual inbox collection once their native identity is verified. Treat
+`manual-inbox-required` as a pending original awaiting collection.
+
 1. Run `ck msg inbox` in the bound session. It collects every open original and records delivery
    only; `ck msg show ID` rereads one.
 2. Read each original with its linked work, questions and holds. Act now on requests within your
