@@ -1,6 +1,6 @@
 {
   "private": true,
   "devDependencies": {
-    "@andornaut/coordination-kit": "https://github.com/andornaut/coordination-kit/releases/download/v24.7.0/coordination-kit-24.7.0.tgz"
+    "@andornaut/coordination-kit": "https://github.com/andornaut/coordination-kit/releases/download/v25.1.0/coordination-kit-25.1.0.tgz"
   }
 }
