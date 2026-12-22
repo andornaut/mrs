@@ -1,7 +1,8 @@
 dist/
 mrs
 coverage.txt
-/.coordination-kit/
+/.*-kit/
+/.worktrees/
 /node_modules/
 
 # Project skills are committed in .agents/skills, and .claude/skills is a
