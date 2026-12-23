@@ -84,16 +84,6 @@ func createdTempDir() string {
 	return tempDir
 }
 
-// resetTempDir forgets the temporary directory, so that the next call creates a
-// new one. This is only used for testing.
-func resetTempDir() {
-	tempDirMu.Lock()
-	defer tempDirMu.Unlock()
-	tempDir = ""
-	errTempDir = nil
-	tempDirDone = false
-}
-
 // RemoveTempDir removes the temporary directory if it was created.
 // This should be called via defer in main.go.
 func RemoveTempDir() error {

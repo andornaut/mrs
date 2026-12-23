@@ -1,11 +1,22 @@
 package fs
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 )
+
+// resetTempDir forgets the temporary directory, so that the next call creates a
+// new one.
+func resetTempDir() {
+	tempDirMu.Lock()
+	defer tempDirMu.Unlock()
+	tempDir = ""
+	errTempDir = nil
+	tempDirDone = false
+}
 
 func TestATemporaryFileIsWrittenReadableOnlyByItsOwner(t *testing.T) {
 	// The temp dir is remembered for the process, so a previous test's must be
@@ -88,6 +99,37 @@ func TestTheTempDirIsCreatedOnceAndRememberedForCleanup(t *testing.T) {
 	}
 	if got := createdTempDir(); got != first {
 		t.Errorf("createdTempDir() = %q, want the created directory %q", got, first)
+	}
+}
+
+// A directory that could not be created stays that way for the run: a later
+// caller gets the same failure even once the cause is gone, and cleanup has
+// nothing to remove, so it must not report secrets left on disk.
+func TestATempDirThatCouldNotBeCreatedIsRememberedAndLeavesNothingToRemove(t *testing.T) {
+	resetTempDir()
+	t.Cleanup(resetTempDir)
+	base := t.TempDir()
+	t.Setenv("MRS_TEMP", base)
+	blocker := filepath.Join(base, "mrs")
+	if err := os.WriteFile(blocker, nil, 0600); err != nil {
+		t.Fatal(err)
+	}
+
+	_, first := getTempDir()
+	if first == nil {
+		t.Fatal("getTempDir() = <nil>, want a failure where a file is in the way")
+	}
+	if err := os.Remove(blocker); err != nil {
+		t.Fatal(err)
+	}
+	if _, second := getTempDir(); !errors.Is(second, first) {
+		t.Errorf("getTempDir() error = %v, want the first failure %v", second, first)
+	}
+	if err := RemoveTempDir(); err != nil {
+		t.Errorf("RemoveTempDir() error = %v, want none", err)
+	}
+	if entries, err := os.ReadDir(base); err != nil || len(entries) != 0 {
+		t.Errorf("expected nothing to be created, found %v (error %v)", entries, err)
 	}
 }
 
