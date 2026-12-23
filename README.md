@@ -14,11 +14,11 @@ Archives are published on the
 [releases page](https://github.com/andornaut/mrs/releases): one per tagged
 version, plus a `dev` release rebuilt on every push to `main`.
 
-Platform | Asset
---- | ---
-Linux x86_64 | `mrs_linux_x86_64.tar.gz`
-Linux arm64 | `mrs_linux_arm64.tar.gz`
-macOS Apple Silicon | `mrs_darwin_arm64.tar.gz`
+| Platform            | Asset                     |
+| ------------------- | ------------------------- |
+| Linux x86_64        | `mrs_linux_x86_64.tar.gz` |
+| Linux arm64         | `mrs_linux_arm64.tar.gz`  |
+| macOS Apple Silicon | `mrs_darwin_arm64.tar.gz` |
 
 The archive carries `LICENSE` and `README.md` alongside the binary, so name the
 binary rather than extracting everything into the current directory:
@@ -64,18 +64,18 @@ which accepts a prefix, or with `--file`, which names a vault file wherever it
 is kept. Commands that create, rename or destroy a vault take its whole name as
 an argument.
 
-Command | Does
---- | ---
-`mrs add` | Add secrets in an editor
-`mrs edit` | Edit secrets in an editor
-`mrs search <regular expression>...` | Print matching secrets
-`mrs export` | Print every secret
-`mrs vault ls` | Print vault names
-`mrs vault default` | Print the default vault
-`mrs vault add <name>` | Add a vault
-`mrs vault change-password <name>` | Re-encrypt under a new password
-`mrs vault rename <source-name> <target-name>` | Rename a vault
-`mrs vault rm <name>` | Delete a vault, after confirming
+| Command                                        | Does                             |
+| ---------------------------------------------- | -------------------------------- |
+| `mrs add`                                      | Add secrets in an editor         |
+| `mrs edit`                                     | Edit secrets in an editor        |
+| `mrs search <regular expression>...`           | Print matching secrets           |
+| `mrs export`                                   | Print every secret               |
+| `mrs vault ls`                                 | Print vault names                |
+| `mrs vault default`                            | Print the default vault          |
+| `mrs vault add <name>`                         | Add a vault                      |
+| `mrs vault change-password <name>`             | Re-encrypt under a new password  |
+| `mrs vault rename <source-name> <target-name>` | Rename a vault                   |
+| `mrs vault rm <name>`                          | Delete a vault, after confirming |
 
 `search` matches keys only, unless `--full`, where `^` and `$` match at each
 line. Matching is case insensitive, and arguments are joined, so
@@ -86,17 +86,17 @@ its own, so `mrs search 'aws|gcp' prod` requires `prod`.
 
 ## Flags
 
-Flag | Commands | Supplies
---- | --- | ---
-`-v`, `--vault` | `add`, `edit`, `search`, `export` | the vault's name, or the start of it
-`--file` | `add`, `edit`, `search`, `export` | the path of a vault file, instead of a name
-`-p`, `--password-file` | `add`, `edit`, `search`, `export`, `vault add`, `vault change-password` | a file holding the vault's password (the new vault's, on `vault add`)
-`-n`, `--new-password-file` | `vault change-password` | a file holding the password to change it to
-`-i`, `--import-file` | `vault add` | a file of unencrypted secrets to seed the vault with
-`-f`, `--full` | `search` | match values as well as keys
-`-y`, `--yes` | `edit`, `vault rm` | the answer to the confirmation
-`--force` | `add`, `edit`, `vault add`, `vault change-password`, `vault rm`, `vault rename` | permission to repair a lock file that cannot be used
-`--path` | `vault ls`, `vault default` | paths instead of names
+| Flag                        | Commands                                                                        | Supplies                                                              |
+| --------------------------- | ------------------------------------------------------------------------------- | --------------------------------------------------------------------- |
+| `-v`, `--vault`             | `add`, `edit`, `search`, `export`                                               | the vault's name, or the start of it                                  |
+| `--file`                    | `add`, `edit`, `search`, `export`                                               | the path of a vault file, instead of a name                           |
+| `-p`, `--password-file`     | `add`, `edit`, `search`, `export`, `vault add`, `vault change-password`         | a file holding the vault's password (the new vault's, on `vault add`) |
+| `-n`, `--new-password-file` | `vault change-password`                                                         | a file holding the password to change it to                           |
+| `-i`, `--import-file`       | `vault add`                                                                     | a file of unencrypted secrets to seed the vault with                  |
+| `-f`, `--full`              | `search`                                                                        | match values as well as keys                                          |
+| `-y`, `--yes`               | `edit`, `vault rm`                                                              | the answer to the confirmation                                        |
+| `--force`                   | `add`, `edit`, `vault add`, `vault change-password`, `vault rm`, `vault rename` | permission to repair a lock file that cannot be used                  |
+| `--path`                    | `vault ls`, `vault default`                                                     | paths instead of names                                                |
 
 A short flag means the same thing on every command. `--file`, `--force` and
 `--path` have no short form, because `-p` is the password file wherever there is
@@ -211,24 +211,24 @@ another secret key bar
 bank account number: 1234
 ```
 
-Code | Meaning
---- | ---
-0 | it worked
-1 | it failed
-2 | it was typed wrong: no command, an unknown command or flag, a missing or extra argument, or `--vault` and `--file` together or empty
-3 | `mrs search` ran and matched nothing
-128+n | a signal ended it: 129 SIGHUP, 130 SIGINT, 131 SIGQUIT, 143 SIGTERM
+| Code  | Meaning                                                                                                                              |
+| ----- | ------------------------------------------------------------------------------------------------------------------------------------ |
+| 0     | it worked                                                                                                                            |
+| 1     | it failed                                                                                                                            |
+| 2     | it was typed wrong: no command, an unknown command or flag, a missing or extra argument, or `--vault` and `--file` together or empty |
+| 3     | `mrs search` ran and matched nothing                                                                                                 |
+| 128+n | a signal ended it: 129 SIGHUP, 130 SIGINT, 131 SIGQUIT, 143 SIGTERM                                                                  |
 
 A wrong invocation prints the usage that would have been right; a command that
 ran and failed does not. `mrs --help` writes help to stdout and reports success.
 
 ## Files
 
-Path | Holds
---- | ---
-`$MRS_HOME/vaults/<name>.<salt>` | the vault, mode 0600
-`$MRS_HOME/vaults/<name>.lock` | the lock on the name, empty
-`$MRS_TEMP/mrs/<run>/` | decrypted secrets while an editor is open, mode 0700 (`mrs-<uid>` in place of `mrs` under the system temporary directory)
+| Path                             | Holds                                                                                                                     |
+| -------------------------------- | ------------------------------------------------------------------------------------------------------------------------- |
+| `$MRS_HOME/vaults/<name>.<salt>` | the vault, mode 0600                                                                                                      |
+| `$MRS_HOME/vaults/<name>.lock`   | the lock on the name, empty                                                                                               |
+| `$MRS_TEMP/mrs/<run>/`           | decrypted secrets while an editor is open, mode 0700 (`mrs-<uid>` in place of `mrs` under the system temporary directory) |
 
 - The vault directory is mode 0700. `mrs` narrows permissions it finds wider
   than that and never widens them.
@@ -252,13 +252,13 @@ any other; only the commands that have to read them fail.
 
 ## Configuration
 
-Environment variable | Description
---- | ---
-`EDITOR` | The editor `add` and `edit` open, if `$VISUAL` is unset (default: the first of `vim`, `vi`, `nano` that is on `PATH`; `vim` is run with `-n -i NONE`, so it keeps no swap file and no viminfo). May carry arguments, such as `vim -n`. Quote a path that contains spaces.
-`MRS_DEFAULT_VAULT_NAME` | The vault to use when `--vault` is not given. Must name one exactly (default: the only vault, if there is just one).
-`MRS_HOME` | Where vaults are stored, as an absolute path (default: `$XDG_DATA_HOME/mrs` when that is absolute, else `$HOME/.local/share/mrs`).
-`MRS_TEMP` | Where decrypted secrets are written while an editor is open (default: `$XDG_RUNTIME_DIR`, else the system temporary directory).
-`VISUAL` | The editor `add` and `edit` open, in preference to `$EDITOR`. Same form.
+| Environment variable     | Description                                                                                                                                                                                                                                                               |
+| ------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `EDITOR`                 | The editor `add` and `edit` open, if `$VISUAL` is unset (default: the first of `vim`, `vi`, `nano` that is on `PATH`; `vim` is run with `-n -i NONE`, so it keeps no swap file and no viminfo). May carry arguments, such as `vim -n`. Quote a path that contains spaces. |
+| `MRS_DEFAULT_VAULT_NAME` | The vault to use when `--vault` is not given. Must name one exactly (default: the only vault, if there is just one).                                                                                                                                                      |
+| `MRS_HOME`               | Where vaults are stored, as an absolute path (default: `$XDG_DATA_HOME/mrs` when that is absolute, else `$HOME/.local/share/mrs`).                                                                                                                                        |
+| `MRS_TEMP`               | Where decrypted secrets are written while an editor is open (default: `$XDG_RUNTIME_DIR`, else the system temporary directory).                                                                                                                                           |
+| `VISUAL`                 | The editor `add` and `edit` open, in preference to `$EDITOR`. Same form.                                                                                                                                                                                                  |
 
 ## Encryption
 
