@@ -282,7 +282,7 @@ Native development commands such as `go test ./...`, `golangci-lint run`, and
 those workflows. `make check` is the isolated automation entry point:
 
 ```bash
-make check          # container lint, race suite, 60-second fuzzing, and platform builds
+make check          # container lint, format check, race suite, 60-second fuzzing, and platform builds
 make test           # native host unit and end-to-end suites with coverage
 make lint           # native golangci-lint configuration and source checks
 make build          # native stripped mrs binary

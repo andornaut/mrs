@@ -16,9 +16,9 @@ build: $(TARGET)
 fmt:
 	golangci-lint fmt
 
-# lint: golangci-lint, both of its commands. CI's Lint job also runs
-# markdownlint and `goreleaser check`, which need tooling this repository does
-# not otherwise ask for, so they are left to CI.
+# lint: golangci-lint, both of its commands. `make check` and CI's Lint job also
+# run Prettier, markdownlint and `goreleaser check`, which need tooling this
+# repository does not otherwise ask for, so they are left to those.
 #
 # `run` accepts an unknown key inside `linters.settings` and exits 0, which
 # leaves that setting disabled while CI stays green, so `config verify` is what
