@@ -23,7 +23,6 @@ func givenPassword(p string) func() ([]byte, error) {
 // newVaultDir points mrs at an empty vault directory and returns it.
 func newVaultDir(t *testing.T) string {
 	t.Helper()
-	config.Reset()
 	t.Setenv("MRS_HOME", t.TempDir())
 	dir, err := config.GetVaultDir()
 	if err != nil {
@@ -132,7 +131,7 @@ func TestCreateAndRenameDoNotBreakANameLock(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Exact() failed: %v", err)
 	}
-	if err = Rename("dst", false, src); !errors.Is(err, ErrLockHeld) {
+	if err = Rename("dst", false, src); !errors.Is(err, errLockHeld) {
 		t.Errorf("expected Rename() to be refused by the held lock, got %v", err)
 	}
 	// The password must not be asked for while the name's lock is held: the
@@ -141,7 +140,7 @@ func TestCreateAndRenameDoNotBreakANameLock(t *testing.T) {
 		t.Error("password asked for while the name's lock is held")
 		return []byte("a password"), nil
 	}
-	if _, err = Create(nil, false, "dst", refusePrompt); !errors.Is(err, ErrLockHeld) {
+	if _, err = Create(nil, false, "dst", refusePrompt); !errors.Is(err, errLockHeld) {
 		t.Errorf("expected Create() to be refused by the held lock, got %v", err)
 	}
 	// Neither may have left a file under the locked name.
@@ -198,9 +197,9 @@ func TestADanglingVaultSymlinkIsAVaultLikeAnyOther(t *testing.T) {
 		t.Errorf("expected Exact() to find the dangling vault, got %v", exactErr)
 	}
 
-	taken, err := Exists("away")
+	taken, err := nameTaken("away")
 	if err != nil {
-		t.Fatalf("Exists() failed: %v", err)
+		t.Fatalf("nameTaken() failed: %v", err)
 	}
 	if !taken {
 		t.Error("expected the dangling vault to hold its name")
@@ -213,10 +212,10 @@ func TestADanglingVaultSymlinkIsAVaultLikeAnyOther(t *testing.T) {
 	}
 }
 
-// Exists asks of the filename, so the files that live alongside a vault never
+// nameTaken asks of the filename, so the files that live alongside a vault never
 // make its name look taken. A name whose vault was deleted has to be free
 // again, and delete leaves the lock file behind.
-func TestExistsIgnoresTheFilesBesideAVault(t *testing.T) {
+func TestNameTakenIgnoresTheFilesBesideAVault(t *testing.T) {
 	dir := newVaultDir(t)
 	for _, name := range []string{
 		"gone.lock",
@@ -226,9 +225,9 @@ func TestExistsIgnoresTheFilesBesideAVault(t *testing.T) {
 		writeFile(t, dir, name)
 	}
 
-	taken, err := Exists("gone")
+	taken, err := nameTaken("gone")
 	if err != nil {
-		t.Fatalf("Exists() failed: %v", err)
+		t.Fatalf("nameTaken() failed: %v", err)
 	}
 	if taken {
 		t.Error("expected a name with only a vault's companion files left behind to be free")

@@ -6,43 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
-
-	"github.com/andornaut/mrs/internal/config"
 )
-
-func TestATemporaryFileIsWrittenReadableOnlyByItsOwner(t *testing.T) {
-	// The temp dir is remembered for the process, so a previous test's must be
-	// forgotten for this one's MRS_TEMP to be read.
-	config.Reset()
-	t.Cleanup(config.Reset)
-	tmpRoot := t.TempDir()
-	t.Setenv("MRS_TEMP", tmpRoot)
-
-	content := "secret data"
-	path, err := WriteTempFile([]byte(content))
-	if err != nil {
-		t.Fatalf("WriteTempFile() error = %v", err)
-	}
-	defer func() { _ = os.Remove(path) }()
-
-	// Verify content
-	got, err := os.ReadFile(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if string(got) != content {
-		t.Errorf("WriteTempFile() content = %v, expected %v", string(got), content)
-	}
-
-	// Verify permissions
-	info, err := os.Stat(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if info.Mode().Perm() != 0600 {
-		t.Errorf("WriteTempFile() permissions = %v, expected 0600", info.Mode().Perm())
-	}
-}
 
 func TestAnAtomicWriteLeavesTheContentAndNoTemporaryFile(t *testing.T) {
 	tmpDir := t.TempDir()
@@ -206,29 +170,6 @@ func TestAWriteThroughASymlinkReachesItsTargetAndKeepsTheLink(t *testing.T) {
 	}
 	if string(got) != "new" {
 		t.Errorf("target content = %q, expected %q", string(got), "new")
-	}
-}
-
-// A run that decrypted nothing created no temporary directory, and its cleanup
-// must not create one either: asking for the directory in order to remove it
-// would make one on every such run, and would report a directory that could not
-// be created as secrets left on disk.
-func TestCleanupOfARunThatDecryptedNothingCreatesNoTempDir(t *testing.T) {
-	config.Reset()
-	t.Cleanup(config.Reset)
-	tmpRoot := t.TempDir()
-	t.Setenv("MRS_TEMP", tmpRoot)
-
-	if err := RemoveTempDir(); err != nil {
-		t.Fatalf("RemoveTempDir() error: %v", err)
-	}
-
-	entries, err := os.ReadDir(tmpRoot)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(entries) != 0 {
-		t.Errorf("expected the cleanup to create nothing, found %v", entries)
 	}
 }
 

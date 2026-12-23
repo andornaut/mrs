@@ -3,6 +3,7 @@ package secret
 import (
 	"bytes"
 	"cmp"
+	"fmt"
 	"regexp"
 	"slices"
 	"unicode"
@@ -53,6 +54,65 @@ func newSecretList(secrets []secret) *secretList {
 		return compareFold(a.Key(), b.Key())
 	})
 	return &secretList{secrets}
+}
+
+// maxLineLen bounds the length of a single line of secrets. A value is often a
+// single long line - a certificate or a token pasted without line breaks - so
+// the limit is generous; what it guards against is a file that is not secrets
+// at all being read into memory a line at a time.
+const maxLineLen = 16 * 1024 * 1024
+
+// parseSecrets parses plaintext into secrets, copying what it keeps so that the
+// caller can wipe what it was given. Each secret's copy is allocated at its
+// exact size: growing a buffer with append would abandon an unwipeable copy of
+// the lines already appended on every reallocation. The secretList owns its
+// copies, and its Wipe method is what clears them.
+func parseSecrets(plaintext []byte) (*secretList, error) {
+	var (
+		lines   [][]byte // the current secret's lines, aliasing plaintext
+		size    int      // its size once each line is terminated by '\n'
+		secrets []secret
+	)
+	// A file saved by an editor on Windows may begin with a byte order mark,
+	// which would otherwise become part of the first key.
+	plaintext = bytes.TrimPrefix(plaintext, []byte("\ufeff"))
+	flush := func() {
+		if size == 0 {
+			return
+		}
+		entry := make([]byte, 0, size)
+		for _, line := range lines {
+			entry = append(entry, line...)
+			// The line terminator is stripped below, so re-add one here.
+			entry = append(entry, '\n')
+		}
+		secrets = append(secrets, secret(entry))
+		lines, size = lines[:0], 0
+	}
+	for line := range bytes.Lines(plaintext) {
+		// bytes.Lines keeps the newline, and a vault edited on Windows has to
+		// round-trip like any other, so every trailing carriage return goes
+		// with it. Every one, not just one: a line re-read after a save is
+		// terminated by the newline written in flush, so stripping one at a
+		// time would shed another on each save from a value that ends in one.
+		line = bytes.TrimRight(line, "\r\n")
+		if len(line) > maxLineLen {
+			// The secrets already copied have no other owner to wipe them.
+			newSecretList(secrets).Wipe()
+			return nil, fmt.Errorf("a line of secrets is longer than the %d MiB limit", maxLineLen/(1024*1024))
+		}
+		// A line is stored as it was typed. Only the test for a blank line -
+		// the separator between secrets - ignores whitespace, so that a value
+		// that is indented, or that ends in a space, survives a round trip.
+		if len(bytes.TrimSpace(line)) == 0 {
+			flush()
+			continue
+		}
+		lines = append(lines, line)
+		size += len(line) + 1
+	}
+	flush()
+	return newSecretList(secrets), nil
 }
 
 // Wipe zeroes every secret in the secretList. A secretList built by a search

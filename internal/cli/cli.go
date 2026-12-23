@@ -97,14 +97,6 @@ func quoted(args []string) []string {
 	return qs
 }
 
-// Plural returns word, pluralised for n.
-func Plural(n int, word string) string {
-	if n == 1 {
-		return word
-	}
-	return word + "s"
-}
-
 // CompleteVaultNames offers the names of the vaults that exist, for an operand
 // or a flag that names one. A shell asks for completions on every Tab, so a
 // failure offers nothing rather than putting an error on the command line.

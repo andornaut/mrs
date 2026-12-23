@@ -60,7 +60,7 @@ func TestEveryPromptIsWrittenAwayFromStdout(t *testing.T) {
 	}
 	// The read fails, because the fake terminal is a file. What matters is
 	// where the prompt went on the way there.
-	_, _ = Password("Vault password")
+	_, _ = askPassword("Vault password")
 
 	for _, want := range []string{
 		"Delete vault personal? (y/n) [n]: ",
@@ -76,10 +76,10 @@ func TestPasswordNeedsATerminal(t *testing.T) {
 	capturePrompt(t)
 	withStdin(t, "")
 
-	_, err := Password("Vault password")
+	_, err := askPassword("Vault password")
 
-	if !errors.Is(err, ErrNoTerminal) {
-		t.Fatalf("expected ErrNoTerminal, got %v", err)
+	if !errors.Is(err, errNoTerminal) {
+		t.Fatalf("expected errNoTerminal, got %v", err)
 	}
 	// The message has to name what it was asking for, since a caller may be
 	// asked for a current password and a new one in the same command.
@@ -206,8 +206,8 @@ func TestAPromptWithNoTerminalToWriteOnIsReported(t *testing.T) {
 
 	if _, err := GivenOrPromptPassword(""); err == nil {
 		t.Fatal("expected an error with no terminal to prompt on")
-	} else if !errors.Is(err, ErrNoPrompt) {
-		t.Errorf("expected ErrNoPrompt, got %q", err)
+	} else if !errors.Is(err, errNoPrompt) {
+		t.Errorf("expected errNoPrompt, got %q", err)
 	} else if !strings.Contains(err.Error(), "--password-file") {
 		t.Errorf("expected the error to name --password-file, got %q", err)
 	}
@@ -309,8 +309,8 @@ func TestAConfirmationNeedsATerminalOrAFlag(t *testing.T) {
 	// answer would exit successfully having done nothing, which reads as "done"
 	// to the script that ran it.
 	_, err := Confirm(false, "Delete vault personal?")
-	if !errors.Is(err, ErrNoTerminal) {
-		t.Fatalf("expected ErrNoTerminal, got %v", err)
+	if !errors.Is(err, errNoTerminal) {
+		t.Fatalf("expected errNoTerminal, got %v", err)
 	}
 	if !strings.Contains(err.Error(), "--yes") {
 		t.Errorf("expected the error to name --yes, got %q", err)

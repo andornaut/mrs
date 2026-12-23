@@ -56,6 +56,10 @@ const (
 	exitFailed  = 1
 	exitUsage   = 2
 	exitNoMatch = 3
+	// exitSignal is what a signal's number is added to, and the status for a
+	// signal that carries no number, which os.Interrupt does not on every
+	// platform.
+	exitSignal = 128
 )
 
 // Signals are the signals mrs catches to remove decrypted secrets before it
@@ -77,13 +81,25 @@ func ExitCode(err error) int {
 	// same either way, rather than whichever of the two gets there first.
 	if exitErr, ok := errors.AsType[*exec.ExitError](err); ok {
 		if ws, ok := exitErr.Sys().(syscall.WaitStatus); ok && ws.Signaled() && slices.Contains(Signals, os.Signal(ws.Signal())) {
-			return 128 + int(ws.Signal())
+			return SignalExitCode(ws.Signal())
 		}
 	}
 	if _, ok := errors.AsType[cli.UsageError](err); ok {
 		return exitUsage
 	}
 	return exitFailed
+}
+
+// SignalExitCode returns the status for a run that s cut short: 128+signum, as
+// a shell reports a command its signal killed. mrs gives 1, 2 and 3 meanings
+// of its own, so a run cut short must not exit with any of them: an interrupted
+// search did not finish looking, and is neither a failure nor a search that
+// matched nothing.
+func SignalExitCode(s os.Signal) int {
+	if sig, ok := s.(syscall.Signal); ok {
+		return exitSignal + int(sig)
+	}
+	return exitSignal
 }
 
 // noEditorArgs refuses positional arguments for add and edit. cli.NoArgs says
@@ -213,7 +229,7 @@ func init() {
 				if n == 0 {
 					fmt.Fprintf(os.Stderr, "No secrets added to vault %s\n", uv.Vault)
 				} else {
-					fmt.Fprintf(os.Stderr, "%d %s added to vault %s\n", n, cli.Plural(n, "secret"), uv.Vault)
+					fmt.Fprintf(os.Stderr, "%s added to vault %s\n", secret.Count(n), uv.Vault)
 				}
 				return nil
 			})
@@ -368,7 +384,7 @@ func (o *rootOptions) runSearch(c *cobra.Command, args []string) error {
 			c.SilenceErrors = true
 			return errNoMatch
 		}
-		fmt.Fprintf(os.Stderr, "%d %s matched %q in vault %s\n\n", n, cli.Plural(n, "secret"), query, uv.Vault)
+		fmt.Fprintf(os.Stderr, "%s matched %q in vault %s\n\n", secret.Count(n), query, uv.Vault)
 		_, err = os.Stdout.Write(secrets)
 		return err
 	})

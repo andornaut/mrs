@@ -39,20 +39,20 @@ func openPrompt() (io.WriteCloser, error) {
 	}
 	f, err := os.OpenFile(ttyPath, os.O_WRONLY, 0)
 	if err != nil {
-		return nil, fmt.Errorf("%w: %w", ErrNoPrompt, err)
+		return nil, fmt.Errorf("%w: %w", errNoPrompt, err)
 	}
 	return f, nil
 }
 
 // promptOutput returns the terminal to write a prompt to, or the error each
-// asking function wraps with its own remedy: ErrNoTerminal when stdin is not a
-// terminal, and openPrompt's ErrNoPrompt-wrapping error otherwise. Stdin is
+// asking function wraps with its own remedy: errNoTerminal when stdin is not a
+// terminal, and openPrompt's errNoPrompt-wrapping error otherwise. Stdin is
 // checked first because asking a terminal that is not there makes the driver
 // report EINVAL, which reaches the user as "inappropriate ioctl for device"
 // and names neither the cause nor a remedy.
 func promptOutput() (io.WriteCloser, error) {
 	if !isTerminal(int(os.Stdin.Fd())) {
-		return nil, ErrNoTerminal
+		return nil, errNoTerminal
 	}
 	return openPrompt()
 }
@@ -61,11 +61,11 @@ func promptOutput() (io.WriteCloser, error) {
 // point it at a path that cannot be opened; only tests reassign it.
 var ttyPath = "/dev/tty"
 
-// ErrNoPrompt reports that there was nowhere to write a prompt: stdin is a
+// errNoPrompt reports that there was nowhere to write a prompt: stdin is a
 // terminal, but the process has no controlling terminal to ask on. Like
-// ErrNoTerminal it means mrs cannot ask, so a caller that owns a flag which
+// errNoTerminal it means mrs cannot ask, so a caller that owns a flag which
 // supplies the value non-interactively names it.
-var ErrNoPrompt = errors.New("the terminal could not be opened to write a prompt on")
+var errNoPrompt = errors.New("the terminal could not be opened to write a prompt on")
 
 // nopWriteCloser lets a test's buffer stand in for the terminal, which the
 // prompt closes and a buffer cannot.
@@ -81,7 +81,7 @@ var isTerminal = term.IsTerminal
 // Confirm asks msg and reports whether the answer was "y". assumeYes answers it
 // without asking, for a caller whose --yes flag was given.
 //
-// Without a terminal there is nobody to ask, so this reports ErrNoTerminal
+// Without a terminal there is nobody to ask, so this reports errNoTerminal
 // rather than taking the safe answer: a caller that takes it would exit
 // successfully having done nothing, which reads as "done" to the script that
 // ran it. Only an answer of "y" is yes, so a stray line cannot destroy a vault.
@@ -130,14 +130,14 @@ func Editor(p string) error {
 	return nil
 }
 
-// ErrNoTerminal reports that a prompt had nowhere to read from. Callers that
+// errNoTerminal reports that a prompt had nowhere to read from. Callers that
 // own a flag which supplies the value non-interactively test for it, so that
 // they can name that flag in the error.
-var ErrNoTerminal = errors.New("stdin is not a terminal")
+var errNoTerminal = errors.New("stdin is not a terminal")
 
-// Password prompts the user to enter a password without echoing their input.
+// askPassword prompts the user to enter a password without echoing their input.
 // The caller is responsible for wiping the returned slice.
-func Password(msg string) ([]byte, error) {
+func askPassword(msg string) ([]byte, error) {
 	fd := int(os.Stdin.Fd())
 	out, err := promptOutput()
 	if err != nil {

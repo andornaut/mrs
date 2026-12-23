@@ -6,25 +6,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
-	"sync"
-	"syscall"
 	"unicode"
-)
-
-// The temporary directory is the only one that has to be remembered:
-// os.MkdirTemp creates a new directory on every call, so a second caller would
-// otherwise get a directory that the cleanup on exit never removes. The others
-// resolve an environment variable (GetVaultDir also creating a directory that
-// may already exist), which is the same answer every time it is asked for.
-//
-// A mutex rather than a sync.Once, because CreatedTempDir has to read what was
-// remembered without asking for a directory to be created. The signal handler
-// reads it while the command may still be inside GetTempDir.
-var (
-	tempDirMu   sync.Mutex
-	tempDir     string
-	errTempDir  error
-	tempDirDone bool
 )
 
 // DefaultVaultName returns the vault named by $MRS_DEFAULT_VAULT_NAME, or the
@@ -184,16 +166,10 @@ func GetVaultDir() (string, error) {
 	return p, nil
 }
 
-// GetTempDir returns the directory where mrs stores temporary files.
-// It creates the directory if it does not exist.
-func GetTempDir() (string, error) {
-	tempDirMu.Lock()
-	defer tempDirMu.Unlock()
-	if tempDirDone {
-		return tempDir, errTempDir
-	}
-	tempDirDone = true
-
+// TempParentDir returns the directory that holds each run's temporary
+// directory, without creating it: a directory in $MRS_TEMP, else in
+// $XDG_RUNTIME_DIR, else in the system temporary directory.
+func TempParentDir() string {
 	p := os.Getenv("MRS_TEMP")
 	if p == "" {
 		p = os.Getenv("XDG_RUNTIME_DIR")
@@ -206,63 +182,5 @@ func GetTempDir() (string, error) {
 		// way of this user's.
 		parent = fmt.Sprintf("mrs-%d", os.Geteuid())
 	}
-	p = filepath.Join(p, parent)
-	if err := os.MkdirAll(p, 0700); err != nil {
-		errTempDir = err
-		return "", errTempDir
-	}
-	if err := ensurePrivateDir(p); err != nil {
-		errTempDir = err
-		return "", errTempDir
-	}
-	p, err := os.MkdirTemp(p, "")
-	if err != nil {
-		errTempDir = err
-		return "", errTempDir
-	}
-	tempDir = p
-	return tempDir, nil
-}
-
-// ensurePrivateDir refuses p unless it is a directory, not a symlink to one,
-// owned by this user, and narrows its mode to 0700. MkdirAll accepts a
-// directory that already exists whoever made it, and a parent another user
-// owns lets that user rename the per-run directory holding plaintext and put
-// one of their own in its place.
-func ensurePrivateDir(p string) error {
-	fi, err := os.Lstat(p)
-	if err != nil {
-		return err
-	}
-	st, ok := fi.Sys().(*syscall.Stat_t)
-	if !fi.IsDir() || !ok || int(st.Uid) != os.Geteuid() {
-		return fmt.Errorf("temporary directory %s is not a directory owned by you; remove it or set $MRS_TEMP", p)
-	}
-	if fi.Mode().Perm()&0077 != 0 {
-		if err := os.Chmod(p, fi.Mode().Perm()&^0077); err != nil {
-			return err
-		}
-	}
-	return nil
-}
-
-// CreatedTempDir returns the temporary directory this run created, or the empty
-// string if it never created one. Cleanup asks for this rather than for
-// GetTempDir, which creates: a run that decrypts nothing would otherwise make a
-// directory only to remove it, and a run whose directory could not be made
-// would be reported as having left secrets behind.
-func CreatedTempDir() string {
-	tempDirMu.Lock()
-	defer tempDirMu.Unlock()
-	return tempDir
-}
-
-// Reset forgets the temporary directory, so that the next call creates a new
-// one. This is only used for testing.
-func Reset() {
-	tempDirMu.Lock()
-	defer tempDirMu.Unlock()
-	tempDir = ""
-	errTempDir = nil
-	tempDirDone = false
+	return filepath.Join(p, parent)
 }

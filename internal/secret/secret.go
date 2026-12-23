@@ -6,11 +6,18 @@ import (
 	"os"
 	"regexp"
 
-	"github.com/andornaut/mrs/internal/cli"
 	"github.com/andornaut/mrs/internal/crypto"
 	"github.com/andornaut/mrs/internal/prompt"
 	"github.com/andornaut/mrs/internal/vault"
 )
+
+// Count returns a number of secrets as a report words it, singular or plural.
+func Count(n int) string {
+	if n == 1 {
+		return "1 secret"
+	}
+	return fmt.Sprintf("%d secrets", n)
+}
 
 // Add prompts the user to add secrets to a vault
 func Add(v vault.UnlockedVault) (int, error) {
@@ -79,8 +86,7 @@ func Edit(assumeYes bool, v vault.UnlockedVault) (EditOutcome, error) {
 	// Emptying a vault discards every secret in it at once, so confirm it
 	// rather than treating it as an ordinary edit.
 	if before > 0 && edited.Len() == 0 {
-		msg := fmt.Sprintf("This will remove all %d %s from vault %s. Continue?",
-			before, cli.Plural(before, "secret"), v)
+		msg := fmt.Sprintf("This will remove all %s from vault %s. Continue?", Count(before), v)
 		confirmed, err := prompt.Confirm(assumeYes, msg)
 		if err != nil {
 			return 0, err

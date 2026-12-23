@@ -33,8 +33,8 @@ const maxNameLen = 200
 // measured the way the person who wrote it would count it.
 const minPasswordLen = 8
 
-// ValidateName reports whether a name can be used for a vault.
-func ValidateName(n string) error {
+// validateName reports whether a name can be used for a vault.
+func validateName(n string) error {
 	if !nameRegex.MatchString(n) {
 		return fmt.Errorf("invalid vault name %q", n)
 	}
@@ -56,7 +56,7 @@ func validateSalt(s string) error {
 // one is not a vault this version of mrs can open.
 func validateFilename(n string) error {
 	name, salt, hasSalt := strings.Cut(n, ".")
-	if err := ValidateName(name); err != nil {
+	if err := validateName(name); err != nil {
 		return err
 	}
 	if !hasSalt {
@@ -75,8 +75,8 @@ func ValidateNewPassword(p []byte) error {
 }
 
 // ValidatePassword reports whether a password can be used for a vault. A
-// command may call it to refuse early, as ValidateName is called, so that a
-// password mrs will not accept is refused before anything else is asked for.
+// command may call it to refuse early, so that a password mrs will not accept
+// is refused before anything else is asked for.
 func ValidatePassword(p []byte) error {
 	// A newline is refused rather than counted. readPasswordFile trims the one
 	// an editor leaves at the end, so a password that still holds one came from

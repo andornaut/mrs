@@ -43,7 +43,7 @@ func Default() (Vault, error) {
 	if name := config.DefaultVaultName(); name != "" {
 		// Named, because the command that fails was given no vault name, and
 		// the one it read is in a shell profile.
-		if err := ValidateName(name); err != nil {
+		if err := validateName(name); err != nil {
 			return "", fmt.Errorf("$MRS_DEFAULT_VAULT_NAME: %w", err)
 		}
 		// Exactly, unlike --vault. A name written into a shell profile is read
@@ -221,7 +221,7 @@ var nameLocked = func(string) {}
 // lock is never taken from another process, only repaired if its file cannot
 // be used.
 //
-// Exists is asked about the name rather than the path, because a vault carries
+// nameTaken is asked about the name rather than the path, because a vault carries
 // a salt of its own in its filename and so never collides with the path of an
 // existing vault of the same name.
 func claimName(repair bool, name string) (func(), error) {
@@ -230,7 +230,7 @@ func claimName(repair bool, name string) (func(), error) {
 	// in: a held lock on a taken name means someone is writing that vault, not
 	// that the name might come free. The check under the lock below is the
 	// answer that decides for a name that is free.
-	if exists, err := Exists(name); err != nil {
+	if exists, err := nameTaken(name); err != nil {
 		return nil, err
 	} else if exists {
 		return nil, fmt.Errorf("a vault named %q already exists", name)
@@ -244,7 +244,7 @@ func claimName(repair bool, name string) (func(), error) {
 		return nil, err
 	}
 	nameLocked(name)
-	exists, err := Exists(name)
+	exists, err := nameTaken(name)
 	if err != nil {
 		unlock()
 		return nil, err
@@ -266,7 +266,7 @@ func claimName(repair bool, name string) (func(), error) {
 // returns, wiping it on failure; on success the returned UnlockedVault carries
 // it and Wipe wipes it.
 func Create(contents []byte, repair bool, name string, password func() ([]byte, error)) (UnlockedVault, error) {
-	if err := ValidateName(name); err != nil {
+	if err := validateName(name); err != nil {
 		return UnlockedVault{}, err
 	}
 	unlock, err := claimName(repair, name)
@@ -333,7 +333,7 @@ func Rename(targetName string, repair bool, sourceVault Vault) error {
 	if sourceName == targetName {
 		return fmt.Errorf("the source and target vault names cannot both be %q", sourceName)
 	}
-	if err := ValidateName(targetName); err != nil {
+	if err := validateName(targetName); err != nil {
 		return err
 	}
 
@@ -347,7 +347,7 @@ func Rename(targetName string, repair bool, sourceVault Vault) error {
 		return err
 	}
 	if sameFile(sourceVault.lockPath(), Vault(targetLock).lockPath()) {
-		exists, existsErr := Exists(targetName)
+		exists, existsErr := nameTaken(targetName)
 		if existsErr != nil {
 			return existsErr
 		}
@@ -403,7 +403,7 @@ func warnf(format string, args ...any) {
 	fmt.Fprintf(os.Stderr, "Warning: "+format+"\n", args...)
 }
 
-// Exists reports whether a vault file with exactly the given name is there,
+// nameTaken reports whether a vault file with exactly the given name is there,
 // whatever salt its filename carries. claimName asks before taking the name's
 // lock and again under it, for Create and Rename alike; the under-lock answer
 // is the one that decides.
@@ -413,10 +413,10 @@ func warnf(format string, args ...any) {
 // a key derivation this version does not support. Handing the name out again
 // would leave two files carrying it, which is what every command that resolves
 // a name would then have to choose between.
-func Exists(name string) (bool, error) {
+func nameTaken(name string) (bool, error) {
 	// Validated here as well as by findVaults, so that an invalid name is an
 	// error rather than a name that merely fails to exist.
-	if err := ValidateName(name); err != nil {
+	if err := validateName(name); err != nil {
 		return false, err
 	}
 	// findVaults owns what counts as a vault file, and is asked quietly: an
@@ -453,7 +453,7 @@ func Exact(name string) (Vault, error) {
 // reported, which a shell completion does not want.
 func findVaults(warn bool, prefix string) ([]Vault, error) {
 	if prefix != "" {
-		if err := ValidateName(prefix); err != nil {
+		if err := validateName(prefix); err != nil {
 			return nil, err
 		}
 	}

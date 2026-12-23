@@ -27,9 +27,9 @@ func TestAVaultNameIsAnAsciiWordWithinTheLengthLimit(t *testing.T) {
 	}
 
 	for _, tt := range tests {
-		err := ValidateName(tt.name)
+		err := validateName(tt.name)
 		if (err == nil) != tt.isValid {
-			t.Errorf("ValidateName(%q) expected valid=%v, got err=%v", tt.name, tt.isValid, err)
+			t.Errorf("validateName(%q) expected valid=%v, got err=%v", tt.name, tt.isValid, err)
 		}
 	}
 }

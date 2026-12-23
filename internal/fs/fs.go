@@ -6,8 +6,6 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
-
-	"github.com/andornaut/mrs/internal/config"
 )
 
 // ErrDirSync reports that WriteFileAtomic wrote and renamed the file
@@ -67,39 +65,6 @@ func isTempName(prefix, name string) bool {
 		}
 	}
 	return true
-}
-
-// RemoveTempDir removes the temporary directory if it was created.
-// This should be called via defer in main.go.
-func RemoveTempDir() error {
-	p := config.CreatedTempDir()
-	if p == "" {
-		// No directory was created, so nothing was written to one and there is
-		// nothing to remove. Asking GetTempDir instead would create a directory
-		// on every run that never decrypted anything, and would report a
-		// directory that could not be created as secrets left on disk.
-		return nil
-	}
-	return os.RemoveAll(p)
-}
-
-// WriteTempFile writes the given content to a newly created temp file in the
-// per-run temporary directory, which cleanup removes on exit. The caller is
-// responsible for removing the created file and for wiping content.
-func WriteTempFile(content []byte) (string, error) {
-	tempDir, err := config.GetTempDir()
-	if err != nil {
-		return "", err
-	}
-	f, err := os.CreateTemp(tempDir, "")
-	if err != nil {
-		return "", err
-	}
-	defer func() { _ = f.Close() }()
-	if _, err := f.Write(content); err != nil {
-		return "", err
-	}
-	return f.Name(), nil
 }
 
 // WriteFileAtomic writes data to the file at path p by writing to a temporary

@@ -22,7 +22,7 @@ func givenOrPrompt(passwordFile, msg, flag string) ([]byte, error) {
 	if passwordFile != "" {
 		return readPasswordFile(passwordFile)
 	}
-	p, err := Password(msg)
+	p, err := askPassword(msg)
 	if err != nil {
 		return nil, withFlagHint(err, flag)
 	}
@@ -63,7 +63,7 @@ func givenOrPromptConfirmed(validate func([]byte) error, passwordFile, msg, flag
 		// A password from a file needs no confirmation: it was not typed.
 		return p, nil
 	}
-	c, err := Password("Confirm password")
+	c, err := askPassword("Confirm password")
 	if err != nil {
 		crypto.Wipe(p)
 		return nil, withFlagHint(err, flag)
@@ -83,7 +83,7 @@ func givenOrPromptConfirmed(validate func([]byte) error, passwordFile, msg, flag
 // depends on which password is being asked for: --password-file supplies a
 // vault's current password and cannot supply the one it is being changed to.
 func withFlagHint(err error, flag string) error {
-	if errors.Is(err, ErrNoTerminal) || errors.Is(err, ErrNoPrompt) {
+	if errors.Is(err, errNoTerminal) || errors.Is(err, errNoPrompt) {
 		return fmt.Errorf("%w. Use %s to supply the password", err, flag)
 	}
 	return err
