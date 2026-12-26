@@ -6,9 +6,8 @@ import (
 	"testing"
 )
 
-// An editor killed by the signal that interrupts mrs reports the status mrs's
-// own signal handler would, so the exit status does not depend on which of the
-// two reaches os.Exit first.
+// A signal can reach mrs and its editor together, and the exit status must not
+// depend on which of them ends first.
 func TestAnEditorKilledByACaughtSignalExitsAsTheSignalWould(t *testing.T) {
 	for _, tt := range []struct {
 		sig  string

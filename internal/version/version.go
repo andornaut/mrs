@@ -10,7 +10,7 @@ import (
 	"strings"
 )
 
-// Version is the build version reported by the version command. A var rather
+// Version is the build version that --version reports. A var rather
 // than a const because the linker stamps it: -X takes a variable and silently
 // does nothing to a constant. The ldflags in .goreleaser.yaml set it for a
 // tagged build, and init below decides what an unstamped one reports.

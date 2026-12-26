@@ -11,32 +11,24 @@ import (
 )
 
 var (
-	// Avoid hidden files, paths with '../', names with file extensions, and names with special characters, etc.
-	// Names cannot contain the "." character, because it is used as the name/salt separator.
+	// A name cannot contain ".", which separates it from the salt, nor "/",
+	// which would name a file in another directory.
 	nameRegex = regexp.MustCompile(`^[\w-]+$`)
-	// A salt is 32 base64url characters, as crypto.Salt() writes it.
-	// Requiring its exact shape keeps unrelated files that a user
-	// or another program left in the vault directory - notes.txt, README.md -
-	// from being reported as vaults.
+	// The exact shape crypto.Salt writes, so that a stray file in the vault
+	// directory, such as notes.txt, is not taken for a vault.
 	saltRegex = regexp.MustCompile(`^[A-Za-z0-9_-]{32}$`)
 )
 
-// maxNameLen bounds a vault name so that its filename fits within the 255 byte
-// limit that most filesystems impose. A name is followed by a "." separator, a
-// 32 character salt, and suffixes of up to 20 characters such as ".lock" and
-// ".<random>.tmp". Without this, a long name fails deep inside a lock or a
-// write with an obscure "file name too long".
+// maxNameLen keeps the longest filename made from a name, an atomic write's
+// <name>.<salt>.<random>.tmp, within the 255 bytes most filesystems allow.
 const maxNameLen = 200
 
-// minPasswordLen is counted in characters rather than bytes, so that a
-// passphrase written in a script whose characters take more than one byte is
-// measured the way the person who wrote it would count it.
+// minPasswordLen is counted in characters, not bytes.
 const minPasswordLen = 8
 
-// validateName reports whether a name can be used for a vault.
 func validateName(n string) error {
 	if !nameRegex.MatchString(n) {
-		return fmt.Errorf("invalid vault name %q", n)
+		return fmt.Errorf("invalid vault name %q: use only ASCII letters, digits, \"_\" and \"-\"", n)
 	}
 	if len(n) > maxNameLen {
 		return fmt.Errorf("vault name must be at most %d characters, but is %d characters", maxNameLen, len(n))
@@ -51,9 +43,7 @@ func validateSalt(s string) error {
 	return nil
 }
 
-// validateFilename checks the shape of a vault's filename, <name>.<salt>. A
-// vault's key is derived from the salt its filename carries, so a file without
-// one is not a vault this version of mrs can open.
+// validateFilename checks the shape of a vault's filename, <name>.<salt>.
 func validateFilename(n string) error {
 	name, salt, hasSalt := strings.Cut(n, ".")
 	if err := validateName(name); err != nil {
@@ -65,8 +55,8 @@ func validateFilename(n string) error {
 	return validateSalt(salt)
 }
 
-// ValidateNewPassword is ValidatePassword, naming which of the two passwords
-// a change asks for was refused, since the current one is asked for as well.
+// ValidateNewPassword is ValidatePassword for a password change, which asks for
+// two passwords, so the error says which one was refused.
 func ValidateNewPassword(p []byte) error {
 	if err := ValidatePassword(p); err != nil {
 		return fmt.Errorf("invalid new password: %w", err)
@@ -74,15 +64,10 @@ func ValidateNewPassword(p []byte) error {
 	return nil
 }
 
-// ValidatePassword reports whether a password can be used for a vault. A
-// command may call it to refuse early, so that a password mrs will not accept
-// is refused before anything else is asked for.
+// ValidatePassword reports whether a password can be used for a vault.
 func ValidatePassword(p []byte) error {
-	// A newline is refused rather than counted. readPasswordFile trims the one
-	// an editor leaves at the end, so a password that still holds one came from
-	// a file of several lines, which is nearly always a file of something other
-	// than a password. Counting it would encrypt a vault under that file, and
-	// reporting it as a length is what the character count below is for.
+	// Trailing newlines are trimmed when a password file is read, so one that
+	// remains means a file of several lines, which is probably not a password.
 	if bytes.ContainsRune(p, '\n') {
 		return errors.New("password cannot contain a newline")
 	}
@@ -92,16 +77,14 @@ func ValidatePassword(p []byte) error {
 	return nil
 }
 
-// validatePath reports whether the entry at p, whose filename the caller has
-// already validated, is a vault this version of mrs can read: what only a stat
-// can answer. Its errors are phrased as reasons rather than as complete
-// sentences, because callers report them as the reason a vault cannot be read.
+// validatePath reports whether p, whose filename the caller has validated,
+// exists and is not a directory. Callers report its errors after "cannot be
+// read:".
 func validatePath(p string) error {
 	fi, err := os.Stat(p)
 	if err != nil {
-		// A path that is present as a symlink whose target is not, as when
-		// the drive a vault lives on is not mounted, is not a vault that was
-		// never there, so it is not answered with os.ErrNotExist.
+		// Callers take os.ErrNotExist to mean there is no vault, but a symlink
+		// to a drive that is not mounted is one.
 		if errors.Is(err, os.ErrNotExist) {
 			if _, lstatErr := os.Lstat(p); lstatErr == nil {
 				return errors.New("a symlink whose target is not there")

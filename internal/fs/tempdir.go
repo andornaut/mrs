@@ -3,59 +3,59 @@ package fs
 import (
 	"fmt"
 	"os"
+	"path/filepath"
 	"sync"
 	"syscall"
 
 	"github.com/andornaut/mrs/internal/config"
 )
 
-// The temporary directory has to be remembered: os.MkdirTemp creates a new
-// directory on every call, so a second caller would otherwise get a directory
-// that the cleanup on exit never removes.
-//
-// A mutex rather than a sync.Once, because createdTempDir has to read what was
-// remembered without asking for a directory to be created. The signal handler
-// reads it while the command may still be inside getTempDir.
+// tempDir is the per-run temporary directory, or empty if this run created none.
+// It is remembered so that cleanup can remove it. A mutex rather than a
+// sync.Once, because the signal handler reads it without creating a directory,
+// possibly while the command is inside getTempDir.
 var (
-	tempDirMu   sync.Mutex
-	tempDir     string
-	errTempDir  error
-	tempDirDone bool
+	tempDirMu sync.Mutex
+	tempDir   string
 )
 
-// getTempDir returns the directory where mrs stores temporary files.
-// It creates the directory if it does not exist.
+// getTempDir returns the per-run temporary directory, creating it on the first
+// call.
 func getTempDir() (string, error) {
 	tempDirMu.Lock()
 	defer tempDirMu.Unlock()
-	if tempDirDone {
-		return tempDir, errTempDir
+	if tempDir != "" {
+		return tempDir, nil
 	}
-	tempDirDone = true
-
-	p := config.TempParentDir()
-	if err := os.MkdirAll(p, 0700); err != nil {
-		errTempDir = err
-		return "", errTempDir
-	}
-	if err := ensurePrivateDir(p); err != nil {
-		errTempDir = err
-		return "", errTempDir
-	}
-	p, err := os.MkdirTemp(p, "")
+	dir, err := makePrivateDir("")
 	if err != nil {
-		errTempDir = err
-		return "", errTempDir
+		return "", err
 	}
-	tempDir = p
+	tempDir = dir
 	return tempDir, nil
 }
 
+// makePrivateDir creates a directory that only this user may enter, named by
+// the os.MkdirTemp pattern, and returns its absolute path. The editor runs in
+// another directory, from which a relative $MRS_TEMP would not resolve.
+func makePrivateDir(pattern string) (string, error) {
+	parent, err := filepath.Abs(config.TempParentDir())
+	if err != nil {
+		return "", err
+	}
+	if err := os.MkdirAll(parent, 0700); err != nil {
+		return "", err
+	}
+	if err := ensurePrivateDir(parent); err != nil {
+		return "", err
+	}
+	return os.MkdirTemp(parent, pattern)
+}
+
 // ensurePrivateDir refuses p unless it is a directory, not a symlink to one,
-// owned by this user, and narrows its mode to 0700. MkdirAll accepts a
-// directory that already exists whoever made it, and a parent another user
-// owns lets that user rename the per-run directory holding plaintext and put
-// one of their own in its place.
+// owned by this user, and clears its group and other bits. MkdirAll accepts an
+// existing directory whoever made it, and another user who owned p could
+// replace the per-run directory holding plaintext with one of their own.
 func ensurePrivateDir(p string) error {
 	fi, err := os.Lstat(p)
 	if err != nil {
@@ -74,33 +74,41 @@ func ensurePrivateDir(p string) error {
 }
 
 // createdTempDir returns the temporary directory this run created, or the empty
-// string if it never created one. Cleanup asks for this rather than for
-// getTempDir, which creates: a run that decrypts nothing would otherwise make a
-// directory only to remove it, and a run whose directory could not be made
-// would be reported as having left secrets behind.
+// string if it created none.
 func createdTempDir() string {
 	tempDirMu.Lock()
 	defer tempDirMu.Unlock()
 	return tempDir
 }
 
-// RemoveTempDir removes the temporary directory if it was created.
-// This should be called via defer in main.go.
+// RemoveTempDir removes the per-run temporary directory, if this run created
+// one.
 func RemoveTempDir() error {
 	p := createdTempDir()
 	if p == "" {
-		// No directory was created, so nothing was written to one and there is
-		// nothing to remove. Asking getTempDir instead would create a directory
-		// on every run that never decrypted anything, and would report a
-		// directory that could not be created as secrets left on disk.
 		return nil
 	}
 	return os.RemoveAll(p)
 }
 
-// WriteTempFile writes the given content to a newly created temp file in the
-// per-run temporary directory, which cleanup removes on exit. The caller is
-// responsible for removing the created file and for wiping content.
+// WriteKeptFile writes data to a file called name in a new directory beside the
+// per-run ones, and returns its path. Cleanup leaves it in place, so data must
+// be safe to leave on disk.
+func WriteKeptFile(name string, data []byte) (string, error) {
+	dir, err := makePrivateDir("unsaved-")
+	if err != nil {
+		return "", err
+	}
+	p := filepath.Join(dir, name)
+	if err := os.WriteFile(p, data, 0600); err != nil {
+		_ = os.RemoveAll(dir)
+		return "", err
+	}
+	return p, nil
+}
+
+// WriteTempFile writes content to a new file in the per-run temporary directory
+// and returns its path. The caller removes the file and wipes content.
 func WriteTempFile(content []byte) (string, error) {
 	dir, err := getTempDir()
 	if err != nil {

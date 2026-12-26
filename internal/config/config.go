@@ -9,33 +9,23 @@ import (
 	"unicode"
 )
 
-// DefaultVaultName returns the vault named by $MRS_DEFAULT_VAULT_NAME, or the
-// empty string. It is read on each call rather than at startup, as every other
-// setting here is, so that the environment mrs runs in is the one it reads.
+// DefaultVaultName returns the value of $MRS_DEFAULT_VAULT_NAME.
 func DefaultVaultName() string {
 	return os.Getenv("MRS_DEFAULT_VAULT_NAME")
 }
 
-// fallbackEditors are the editors to fall back on when neither $VISUAL nor
-// $EDITOR names one, in the order they are tried. The first that is on PATH is
-// the one that runs.
 var fallbackEditors = []string{"vim", "vi", "nano"}
 
-// lookPath is the test seam for finding a fallback editor on PATH.
+// lookPath is a test seam.
 var lookPath = exec.LookPath
 
-// Editor returns the command to run to launch a text editor, as a program
-// followed by its arguments: $VISUAL, else $EDITOR, else the first of
-// fallbackEditors that is on PATH. $VISUAL is read first because that is the
-// order git, crontab and sudoedit read them in, and an editor chosen for one of
-// those is the editor a user expects here.
+// Editor returns the text editor to run, as a program followed by its
+// arguments: $VISUAL, else $EDITOR, the order git and crontab use, else the
+// first of fallbackEditors that is on PATH.
 //
-// Either variable commonly carries arguments - "vim -n", "code -w",
-// "emacsclient -t" - so it is split rather than treated as a single program
-// name. Arguments are split on whitespace, honouring single quotes, double
-// quotes and backslash escapes, so that a program whose path contains a space
-// can be quoted. The editor is executed directly rather than through a shell,
-// so no shell metacharacters are interpreted.
+// A variable is split on whitespace, honouring quotes and backslash escapes, so
+// that it can carry arguments and a path that contains a space. No shell runs
+// it, so nothing else is interpreted.
 func Editor() []string {
 	for _, name := range []string{"VISUAL", "EDITOR"} {
 		if argv := splitArgs(os.Getenv(name)); len(argv) > 0 {
@@ -47,21 +37,17 @@ func Editor() []string {
 			return fallbackArgv(name)
 		}
 	}
-	// Nothing on PATH: name the first fallback anyway, so that the failure the
-	// user is shown is an editor that could not be run rather than an empty
-	// command.
+	// Not on PATH, so running it fails with an error that names an editor.
 	return fallbackArgv(fallbackEditors[0])
 }
 
-// fallbackArgv returns the command for a fallback editor. Vim is told to keep
-// no swap file (-n) and no viminfo (-i NONE), which would otherwise store the
-// registers a secret was yanked or deleted into, and the searches typed, in
-// the user's home directory after mrs has removed the file. Only vim is given
-// them: vi may be an implementation that rejects them, and an editor the user
-// named is run as they named it.
+// fallbackArgv returns the command for a fallback editor. Vim is told to keep no
+// swap file (-n), viminfo (-i NONE), backup or undo file, each of which could
+// store secrets outside the file mrs removes. -c runs after the vimrc, which may
+// turn the last two on. vi may be an implementation that rejects these options.
 func fallbackArgv(name string) []string {
 	if name == "vim" {
-		return []string{name, "-n", "-i", "NONE"}
+		return []string{name, "-n", "-i", "NONE", "-c", "set nobackup nowritebackup noundofile"}
 	}
 	return []string{name}
 }
@@ -109,19 +95,16 @@ func splitArgs(s string) []string {
 	return argv
 }
 
-// baseDir returns the directory where mrs stores its files
 func baseDir() (string, error) {
 	if b := os.Getenv("MRS_HOME"); b != "" {
-		// A relative path, including one that begins with a ~ the shell did
-		// not expand, would name a different directory from each working
-		// directory, so the vaults found would depend on where mrs was run.
+		// A relative path, such as an unexpanded ~, would make the vaults found
+		// depend on the working directory.
 		if !filepath.IsAbs(b) {
 			return "", fmt.Errorf("$MRS_HOME must be an absolute path, but is %q", b)
 		}
 		return b, nil
 	}
-	// The XDG Base Directory specification makes a relative path here invalid,
-	// to be ignored.
+	// The XDG Base Directory specification says to ignore a relative path.
 	if dataDir := os.Getenv("XDG_DATA_HOME"); filepath.IsAbs(dataDir) {
 		return filepath.Join(dataDir, "mrs"), nil
 	}
@@ -133,8 +116,7 @@ func baseDir() (string, error) {
 }
 
 // VaultDir returns the directory where mrs stores vault files, without
-// creating it. For a caller that only asks where the directory is, such as one
-// deciding how to name a vault in a report, creating it would be a side effect.
+// creating it.
 func VaultDir() (string, error) {
 	base, err := baseDir()
 	if err != nil {
@@ -153,13 +135,10 @@ func GetVaultDir() (string, error) {
 	if err := os.MkdirAll(p, 0700); err != nil {
 		return "", err
 	}
-	// MkdirAll leaves a directory that already exists alone, so a vault
-	// directory readable by others - restored from an archive, or made under a
-	// permissive umask - has its group and other bits cleared. Only those:
-	// setting the mode outright would add write permission to a directory
-	// deliberately made read-only. This is best-effort, since a directory mrs
-	// may not chmod, or one on a filesystem that has no modes to set, is still
-	// usable for storing vaults.
+	// MkdirAll leaves an existing directory's mode alone, so clear its group
+	// and other bits. Setting 0700 outright would make a directory the user
+	// made read-only writable. Best-effort, because a directory whose mode
+	// cannot be changed is still usable.
 	if fi, statErr := os.Stat(p); statErr == nil {
 		_ = os.Chmod(p, fi.Mode().Perm()&^0077)
 	}
@@ -177,9 +156,8 @@ func TempParentDir() string {
 	parent := "mrs"
 	if p == "" {
 		p = os.TempDir()
-		// The system temporary directory is shared by every user, so the
-		// parent is named for this one: another user's must not stand in the
-		// way of this user's.
+		// Shared by every user, so the parent's name must not clash with
+		// another user's.
 		parent = fmt.Sprintf("mrs-%d", os.Geteuid())
 	}
 	return filepath.Join(p, parent)

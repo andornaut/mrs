@@ -1,6 +1,5 @@
-// Package e2e exercises the real mrs binary end-to-end: a compiled executable,
-// a real filesystem, real encryption and a real editor process. Nothing here is
-// mocked or stubbed; every test drives mrs the way a user or a script would.
+// Package e2e runs the compiled mrs binary against a real filesystem, real
+// encryption and a scriptable editor process. Nothing is mocked.
 package e2e
 
 import (
@@ -23,8 +22,7 @@ var (
 	editorBin string
 )
 
-// TestMain builds the binary under test and the fake editor once, so that every
-// test runs against a real executable rather than in-process code.
+// TestMain builds the binary under test and the fake editor once.
 func TestMain(m *testing.M) {
 	os.Exit(runMain(m))
 }
@@ -50,25 +48,18 @@ func runMain(m *testing.M) int {
 	return m.Run()
 }
 
-// These tests exercise a binary they compile themselves rather than code they
-// import, so nothing tells the go command that a change to mrs invalidates a
-// previous run: edit internal/vault, run the suite, and it answers with a stale
-// "ok (cached)" for a binary it never built. Reading the module's source from
-// inside a test is what stops that. The go command records the files a test
-// reads and re-runs the package when any of them changes, so a run that would
-// build a different binary is never answered from the cache, while a run that
-// would build the same one still is.
-//
-// It has to be read from a test rather than from TestMain, which is where this
-// used to be and where it did nothing: the go command only records what is read
-// once testing.M.Run has started.
+// The go command does not know that this package tests a binary built from the
+// rest of the module, so it would answer with a cached pass after a change. It
+// does re-run a package when a file that a test read has changed, so this reads
+// every source file. It must be a test: reads in TestMain before m.Run are not
+// recorded.
 func TestTheModuleSourceIsRead(t *testing.T) {
 	n, err := readModuleSource("../..")
 	if err != nil {
 		t.Fatalf("failed to read the module source: %s", err)
 	}
-	// A walk that quietly found nothing - a moved package, a changed layout -
-	// would restore caching, and with it the stale pass this exists to prevent.
+	// A walk that found nothing, as after a change of layout, would allow stale
+	// passes again.
 	if n < 10 {
 		t.Fatalf("expected the module's source files to be read, got %d", n)
 	}
@@ -77,8 +68,6 @@ func TestTheModuleSourceIsRead(t *testing.T) {
 // readModuleSource opens every source file in the module and reports how many
 // it read.
 func readModuleSource(dir string) (int, error) {
-	// Walked and opened through a root, so that every path is relative to the
-	// tree being read and every open is recorded against it.
 	root, err := os.OpenRoot(dir)
 	if err != nil {
 		return 0, err
@@ -129,10 +118,8 @@ type lab struct {
 	Env      map[string]string
 }
 
-// newLab returns an isolated installation of mrs backed by real directories.
-// Each lab has its own directories and environment and drives mrs as a
-// subprocess, so tests share nothing and run in parallel, which matters because
-// every command derives a key with 600,000 PBKDF2 iterations by design.
+// newLab returns a new lab and marks the test parallel. Labs share nothing, and
+// deriving a key takes long enough that running in parallel matters.
 func newLab(t *testing.T) *lab {
 	t.Helper()
 	t.Parallel()
@@ -149,15 +136,11 @@ func newLab(t *testing.T) *lab {
 			t.Fatalf("failed to create %s: %s", d, err)
 		}
 	}
-	// Every variable mrs reads lives in Env, including the ones that point it
-	// at the lab's directories, so that a test can unset one and exercise what
-	// mrs falls back to.
+	// mrs gets no variables but these, so that a test can unset one.
 	l.Env["MRS_HOME"] = l.Home
 	l.Env["MRS_TEMP"] = l.Temp
 	l.Env["HOME"] = l.UserHome
 	l.Env["PATH"] = os.Getenv("PATH")
-	// Keep editor sessions non-interactive by default: a test that wants to
-	// drive the editor sets the fake editor's mode explicitly.
 	l.Env["EDITOR"] = editorBin
 	l.Env["FAKE_EDITOR_MODE"] = "noop"
 	return l
@@ -169,8 +152,7 @@ func (l *lab) VaultDir() string { return filepath.Join(l.Home, "vaults") }
 // Setenv sets an environment variable for every subsequent mrs invocation.
 func (l *lab) Setenv(k, v string) { l.Env[k] = v }
 
-// Unsetenv removes an environment variable from every subsequent mrs
-// invocation, so that a test can exercise what mrs does without it.
+// Unsetenv removes an environment variable from every subsequent mrs invocation.
 func (l *lab) Unsetenv(k string) { delete(l.Env, k) }
 
 // WriteFile writes a file inside the lab's root and returns its path.
@@ -208,9 +190,8 @@ type result struct {
 	ExitCode int
 }
 
-// with returns the lab rebound to a subtest's own *testing.T, so that an
-// assertion failing inside t.Run is charged to the subtest rather than
-// aborting the parent, while the expensive lab is still shared.
+// with returns the lab rebound to a subtest's t, so that subtests can share a
+// lab and still fail on their own.
 func (l *lab) with(t *testing.T) *lab {
 	t.Helper()
 	c := *l
@@ -218,22 +199,21 @@ func (l *lab) with(t *testing.T) *lab {
 	return &c
 }
 
-// configured points a command at the lab: its environment and its working
-// directory.
+// configured gives a command the lab's environment and working directory.
 func (l *lab) configured(cmd *exec.Cmd) *exec.Cmd {
 	cmd.Env = l.environ()
 	cmd.Dir = l.UserHome
 	return cmd
 }
 
-// Run executes mrs with the given arguments and no stdin.
+// Run executes mrs with the given arguments and an empty stdin.
 func (l *lab) Run(args ...string) *result {
 	l.t.Helper()
 	return l.RunStdin("", args...)
 }
 
-// RunStdin executes mrs with the given arguments, feeding stdin from a pipe.
-// A pipe is not a terminal, which is exactly what a scripted caller has.
+// RunStdin executes mrs with the given arguments, feeding stdin from a pipe,
+// which is not a terminal.
 func (l *lab) RunStdin(stdin string, args ...string) *result {
 	l.t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
@@ -281,7 +261,6 @@ func (l *lab) Start(args ...string) *exec.Cmd {
 func (l *lab) hangingEdit(ready, name, pwFile string) *exec.Cmd {
 	l.t.Helper()
 	l.Setenv("FAKE_EDITOR_MODE", "hang")
-	l.Setenv("FAKE_EDITOR_SLEEP", "60")
 	l.Setenv("FAKE_EDITOR_READY", ready)
 	cmd := l.Start("edit", "-v", name, "-p", pwFile)
 	waitForFile(l.t, ready)
@@ -302,8 +281,6 @@ func waitFor(t *testing.T, timeout time.Duration, cond func() bool, msg string) 
 	t.Fatal(msg)
 }
 
-// waitForFile waits for a path to appear, which is how a test knows the fake
-// editor is running.
 func waitForFile(t *testing.T, p string) {
 	t.Helper()
 	waitFor(t, 15*time.Second, func() bool {
@@ -312,8 +289,7 @@ func waitForFile(t *testing.T, p string) {
 	}, "timed out waiting for "+p)
 }
 
-// Vaults returns the base names of the files in the vault directory, so that
-// tests can assert on what mrs actually left on disk.
+// Vaults returns the names of all files in the vault directory, not only vaults.
 func (l *lab) Vaults() []string {
 	l.t.Helper()
 	entries, err := os.ReadDir(l.VaultDir())
@@ -341,7 +317,7 @@ func (l *lab) VaultPath(name string) string {
 	vaults := make([]string, 0, len(matches))
 	for _, m := range matches {
 		switch filepath.Ext(m) {
-		case ".lock", ".bak", ".tmp":
+		case ".lock", ".tmp":
 			continue
 		}
 		vaults = append(vaults, m)
@@ -352,15 +328,15 @@ func (l *lab) VaultPath(name string) string {
 	return vaults[0]
 }
 
-// createVault creates a vault non-interactively and returns its password file.
-func (l *lab) createVault(name, password string) string {
+// addVault adds an empty vault non-interactively and returns its password file.
+func (l *lab) addVault(name, password string) string {
 	l.t.Helper()
 	pwFile := l.PasswordFile(name+".pw", password)
 	l.Run("vault", "add", name, "-p", pwFile).AssertOK()
 	return pwFile
 }
 
-// seedVault creates a vault whose contents are the given secrets text.
+// seedVault adds a vault holding contents and returns its password file.
 func (l *lab) seedVault(name, password, contents string) string {
 	l.t.Helper()
 	pwFile := l.PasswordFile(name+".pw", password)
@@ -401,7 +377,6 @@ func (r *result) describe() string {
 		strings.Join(r.Args, " "), r.ExitCode, r.Stdout, r.Stderr)
 }
 
-// AssertOK asserts that mrs exited successfully.
 func (r *result) AssertOK() *result {
 	r.t.Helper()
 	if r.ExitCode != 0 {
@@ -410,7 +385,7 @@ func (r *result) AssertOK() *result {
 	return r
 }
 
-// AssertFailed asserts that mrs exited unsuccessfully.
+// AssertFailed asserts that mrs exited with any status but 0.
 func (r *result) AssertFailed() *result {
 	r.t.Helper()
 	if r.ExitCode == 0 {
@@ -419,8 +394,7 @@ func (r *result) AssertFailed() *result {
 	return r
 }
 
-// AssertUsageError asserts the status mrs gives a wrong invocation, which a
-// script uses to tell a command it typed wrong from one that ran and failed.
+// AssertUsageError asserts the status mrs gives a wrong invocation.
 func (r *result) AssertUsageError() *result {
 	r.t.Helper()
 	if r.ExitCode != 2 {
@@ -435,22 +409,6 @@ func (r *result) AssertStdout(want string) *result {
 	if !strings.Contains(r.Stdout, want) {
 		r.t.Fatalf("expected stdout to contain %q\n%s", want, r.describe())
 	}
-	return r
-}
-
-// AssertCommandListed asserts that a help listing names the given command,
-// anchored to the first field of a line. A substring would match the name
-// wherever it fell: "rm" is inside the "for more information" footer cobra
-// prints under every listing, so `AssertStdout("rm")` passes for a command that
-// is not there at all.
-func (r *result) AssertCommandListed(want string) *result {
-	r.t.Helper()
-	for line := range strings.SplitSeq(r.Stdout, "\n") {
-		if fields := strings.Fields(line); len(fields) > 0 && fields[0] == want {
-			return r
-		}
-	}
-	r.t.Fatalf("expected stdout to list the command %q\n%s", want, r.describe())
 	return r
 }
 
@@ -472,7 +430,6 @@ func (r *result) AssertStdoutExactly(want string) *result {
 	return r
 }
 
-// AssertStderr asserts that stderr contains the given substring.
 func (r *result) AssertStderr(want string) *result {
 	r.t.Helper()
 	if !strings.Contains(r.Stderr, want) {
@@ -481,8 +438,8 @@ func (r *result) AssertStderr(want string) *result {
 	return r
 }
 
-// AssertNoOutput asserts that the given substring appears nowhere in the
-// output, which is how we check that secrets do not leak.
+// AssertNoOutput asserts that neither stdout nor stderr contains the given
+// substring.
 func (r *result) AssertNoOutput(unwanted string) *result {
 	r.t.Helper()
 	if strings.Contains(r.Stdout, unwanted) || strings.Contains(r.Stderr, unwanted) {
@@ -491,7 +448,6 @@ func (r *result) AssertNoOutput(unwanted string) *result {
 	return r
 }
 
-// assertFileMode asserts a file's permission bits.
 func assertFileMode(t *testing.T, p string, want os.FileMode) {
 	t.Helper()
 	fi, err := os.Stat(p)
@@ -503,7 +459,6 @@ func assertFileMode(t *testing.T, p string, want os.FileMode) {
 	}
 }
 
-// assertNotExists asserts that a path is absent.
 func assertNotExists(t *testing.T, p string) {
 	t.Helper()
 	if _, err := os.Stat(p); !os.IsNotExist(err) {
@@ -511,7 +466,6 @@ func assertNotExists(t *testing.T, p string) {
 	}
 }
 
-// readFile reads a file or fails the test.
 func readFile(t *testing.T, p string) string {
 	t.Helper()
 	b, err := os.ReadFile(p)

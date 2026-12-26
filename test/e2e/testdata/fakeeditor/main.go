@@ -1,28 +1,23 @@
-// Command fake-editor stands in for $EDITOR in the end-to-end tests. It is a
-// real process that mrs execs and that reads and writes the real temporary file
-// mrs hands it; its behaviour is scripted through environment variables.
+// Command fake-editor stands in for $EDITOR in the end-to-end tests. Environment
+// variables script what it does:
 //
-//	FAKE_EDITOR_MODE     what to do with the file (default: noop)
+//	FAKE_EDITOR_MODE     what to do with the file, one of the cases below
+//	                     (default: noop)
 //	FAKE_EDITOR_CONTENT  the content used by the replace and append modes
-//	FAKE_EDITOR_CAPTURE  if set, a path to copy the file to before editing it,
-//	                     so that a test can assert on what mrs handed the editor
-//	FAKE_EDITOR_STAT     if set, a path to write the edited file's permissions
-//	                     and directory to, so that a test can check that the
-//	                     decrypted secrets are not exposed while being edited
-//	FAKE_EDITOR_READY    if set, a path to create once the file has been read,
-//	                     so that a test can wait for the editor to be running
-//	FAKE_EDITOR_SLEEP    seconds to sleep in the hang mode (default: 30)
-//	FAKE_EDITOR_EXPECT_ARGS  if set, the arguments the editor must have been
-//	                     given before the file path, so that a test can check
-//	                     how $VISUAL and $EDITOR are split
+//	FAKE_EDITOR_CAPTURE  if set, a path to copy the file to before editing it
+//	FAKE_EDITOR_STAT     if set, a path to write the file's path and mode, and
+//	                     its directory's mode, to
+//	FAKE_EDITOR_READY    if set, a path to write the file's path to once the
+//	                     editor is running; the hang mode ends when it is removed
+//	FAKE_EDITOR_EXPECT_ARGS  if set, the arguments that must precede the file
 package main
 
 import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"strconv"
 	"strings"
+	"syscall"
 	"time"
 )
 
@@ -36,7 +31,6 @@ func run() int {
 		fmt.Fprintln(os.Stderr, "fake-editor: expected a file to edit")
 		return 2
 	}
-	// An editor is passed its own arguments first and the file to edit last.
 	p := args[len(args)-1]
 	if want, ok := os.LookupEnv("FAKE_EDITOR_EXPECT_ARGS"); ok {
 		if got := strings.Join(args[:len(args)-1], " "); got != want {
@@ -67,9 +61,6 @@ func run() int {
 	}
 
 	if ready := os.Getenv("FAKE_EDITOR_READY"); ready != "" {
-		// Written and renamed into place, because a test waits for this path to
-		// exist and then reads it: a plain write creates the file before it
-		// holds anything, and a poll landing in between reads nothing.
 		if err := signalReady(ready, p); err != nil {
 			fmt.Fprintf(os.Stderr, "fake-editor: could not signal readiness: %s\n", err)
 			return 2
@@ -92,21 +83,32 @@ func run() int {
 	case "clear":
 		updated = ""
 	case "delete":
-		// Simulate an editor that removes the file instead of writing it.
 		if err := os.Remove(p); err != nil {
 			fmt.Fprintf(os.Stderr, "fake-editor: could not remove %s: %s\n", p, err)
 			return 2
 		}
 		return 0
-	case "hang":
-		// Stand in for an editor the user has left open.
-		seconds := 30
-		if s := os.Getenv("FAKE_EDITOR_SLEEP"); s != "" {
-			if n, err := strconv.Atoi(s); err == nil {
-				seconds = n
-			}
+	case "pipe":
+		// A named pipe in the file's place makes mrs wait, when it reads the
+		// file back, until the test writes to it.
+		if err := os.Remove(p); err != nil {
+			fmt.Fprintf(os.Stderr, "fake-editor: could not remove %s: %s\n", p, err)
+			return 2
 		}
-		time.Sleep(time.Duration(seconds) * time.Second)
+		if err := syscall.Mkfifo(p, 0600); err != nil {
+			fmt.Fprintf(os.Stderr, "fake-editor: could not create a pipe at %s: %s\n", p, err)
+			return 2
+		}
+		return 0
+	case "hang":
+		// An editor the user has left open. It outlives mrs, so it ends when
+		// the test's directory is removed.
+		for deadline := time.Now().Add(time.Minute); time.Now().Before(deadline); {
+			if _, err := os.Stat(os.Getenv("FAKE_EDITOR_READY")); err != nil {
+				return 0
+			}
+			time.Sleep(100 * time.Millisecond)
+		}
 		return 0
 	case "fail":
 		fmt.Fprintln(os.Stderr, "fake-editor: failing on purpose")
@@ -123,7 +125,8 @@ func run() int {
 	return 0
 }
 
-// signalReady atomically publishes the path being edited.
+// signalReady writes p to out by renaming, so that a test that polls for out
+// never reads it empty.
 func signalReady(out, p string) error {
 	tmp := out + ".tmp"
 	if err := os.WriteFile(tmp, []byte(p), 0600); err != nil {
@@ -132,7 +135,6 @@ func signalReady(out, p string) error {
 	return os.Rename(tmp, out)
 }
 
-// writeStat records how exposed the decrypted file is while it is being edited.
 func writeStat(out, p string) error {
 	fi, err := os.Stat(p)
 	if err != nil {

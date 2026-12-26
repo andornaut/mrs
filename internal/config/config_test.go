@@ -10,8 +10,8 @@ import (
 	"testing"
 )
 
-// stubLookPath makes the fallback deterministic, whatever is installed on the
-// machine running the tests: only the named editors are on PATH.
+// stubLookPath makes only the named editors appear to be on PATH, whatever is
+// installed.
 func stubLookPath(t *testing.T, present ...string) {
 	t.Helper()
 	original := lookPath
@@ -24,16 +24,19 @@ func stubLookPath(t *testing.T, present ...string) {
 	}
 }
 
+// vimArgv keeps vim from writing secrets outside the file it is given.
+var vimArgv = []string{"vim", "-n", "-i", "NONE", "-c", "set nobackup nowritebackup noundofile"}
+
 func TestTheFallbackEditorIsTheFirstOneOnPath(t *testing.T) {
 	tests := []struct {
 		name     string
 		present  []string
 		expected []string
 	}{
-		{"All three", []string{"vim", "vi", "nano"}, []string{"vim", "-n", "-i", "NONE"}},
+		{"All three", []string{"vim", "vi", "nano"}, vimArgv},
 		{"No vim", []string{"nano", "vi"}, []string{"vi"}},
 		{"Only nano", []string{"nano"}, []string{"nano"}},
-		{"None on PATH", nil, []string{"vim", "-n", "-i", "NONE"}},
+		{"None on PATH", nil, vimArgv},
 	}
 
 	for _, tt := range tests {
@@ -55,8 +58,7 @@ func TestTheEditorCommandIsSplitAsAShellWouldSplitIt(t *testing.T) {
 		editor   string
 		expected []string
 	}{
-		// "ed" is off the stubbed PATH, so this case fails if $EDITOR is
-		// ignored; the fallback would answer "vim".
+		// Were $EDITOR ignored, the fallback would answer "vim".
 		{"Custom editor", "ed", []string{"ed"}},
 		{"Editor with arguments", "vim -n", []string{"vim", "-n"}},
 		{"Surrounding whitespace", "  code -w  ", []string{"code", "-w"}},
@@ -89,13 +91,11 @@ func TestVisualIsPreferredToEditorUnlessItIsEmpty(t *testing.T) {
 		editor   string
 		expected []string
 	}{
-		// "emacs" is off the stubbed PATH, so this case fails if both
-		// variables are ignored; the fallback would answer "vim".
 		{"Visual wins", "emacs", "ed", []string{"emacs"}},
 		{"Visual only", "vim -n", "", []string{"vim", "-n"}},
 		{"Empty visual falls through", "", "ed", []string{"ed"}},
 		{"Whitespace visual falls through", "   ", "ed", []string{"ed"}},
-		{"Neither", "", "", []string{"vim", "-n", "-i", "NONE"}},
+		{"Neither", "", "", vimArgv},
 	}
 
 	for _, tt := range tests {
@@ -111,9 +111,55 @@ func TestVisualIsPreferredToEditorUnlessItIsEmpty(t *testing.T) {
 	}
 }
 
-// A relative data directory would name a different directory from each working
-// directory. $MRS_HOME is refused, naming the variable; a relative
-// $XDG_DATA_HOME is ignored, as the XDG Base Directory specification says.
+func TestTheMostSpecificVariableNamesTheVaultDirectory(t *testing.T) {
+	for _, tt := range []struct {
+		name              string
+		mrsHome, dataHome string
+		want              string
+	}{
+		{"MRS_HOME wins", "/mrs-home", "/data-home", "/mrs-home/vaults"},
+		{"XDG_DATA_HOME without it", "", "/data-home", "/data-home/mrs/vaults"},
+		{"HOME without either", "", "", "/home/user/.local/share/mrs/vaults"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Setenv("MRS_HOME", tt.mrsHome)
+			t.Setenv("XDG_DATA_HOME", tt.dataHome)
+			t.Setenv("HOME", "/home/user")
+			got, err := VaultDir()
+			if err != nil {
+				t.Fatalf("VaultDir() error: %v", err)
+			}
+			if got != tt.want {
+				t.Errorf("VaultDir() = %q, want %q", got, tt.want)
+			}
+		})
+	}
+}
+
+// $XDG_RUNTIME_DIR comes before the system temporary directory, because it is
+// already private to the user and cleared on logout.
+func TestTheMostSpecificVariableNamesTheTemporaryDirectory(t *testing.T) {
+	for _, tt := range []struct {
+		name                string
+		mrsTemp, runtimeDir string
+		want                string
+	}{
+		{"MRS_TEMP wins", "/mrs-temp", "/runtime", "/mrs-temp/mrs"},
+		{"XDG_RUNTIME_DIR without it", "", "/runtime", "/runtime/mrs"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Setenv("MRS_TEMP", tt.mrsTemp)
+			t.Setenv("XDG_RUNTIME_DIR", tt.runtimeDir)
+			t.Setenv("TMPDIR", "/system-tmp")
+			if got := TempParentDir(); got != tt.want {
+				t.Errorf("TempParentDir() = %q, want %q", got, tt.want)
+			}
+		})
+	}
+}
+
+// A relative $MRS_HOME is refused; a relative $XDG_DATA_HOME is ignored, as the
+// XDG Base Directory specification says.
 func TestARelativeDataDirectoryIsNotUsed(t *testing.T) {
 	t.Run("MRS_HOME", func(t *testing.T) {
 		for _, v := range []string{"~/secrets", "secrets"} {
@@ -138,8 +184,7 @@ func TestARelativeDataDirectoryIsNotUsed(t *testing.T) {
 	})
 }
 
-// The system temporary directory is shared by every user, so the parent there
-// carries the user's id.
+// The system temporary directory is shared by every user.
 func TestTheSystemTemporaryDirectoryGetsAParentPerUser(t *testing.T) {
 	base := t.TempDir()
 	t.Setenv("MRS_TEMP", "")

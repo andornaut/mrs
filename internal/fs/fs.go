@@ -8,24 +8,19 @@ import (
 	"strings"
 )
 
-// ErrDirSync reports that WriteFileAtomic wrote and renamed the file
-// successfully but could not fsync the parent directory. The file's content is
-// durable; only the rename's durability across power loss is not guaranteed.
-// Callers may treat this as a warning rather than a failed write.
+// ErrDirSync reports that WriteFileAtomic replaced the file but could not sync
+// its directory, so the rename may not survive a power loss. Callers may treat
+// it as a warning.
 var ErrDirSync = errors.New("the parent directory could not be synced")
 
-// TempSuffix ends the name of every temporary file WriteFileAtomic creates
-// next to the file it writes. Exported so that a caller listing a directory can
-// recognize a leftover from an interrupted write.
+// TempSuffix ends the name of every temporary file WriteFileAtomic creates.
 const TempSuffix = ".tmp"
 
-// RemoveTempFiles removes leftover temporary files from interrupted or failed
-// atomic writes of the file at p. It lives here rather than with a caller,
-// because WriteFileAtomic is what names the files it looks for.
+// RemoveTempFiles removes the temporary files that interrupted atomic writes of
+// the file at p left behind.
 //
-// The directory is read rather than globbed: a directory whose own path holds
-// a Glob metacharacter would fail the match or reach into siblings, and Glob
-// answers a directory it could not read with no matches.
+// filepath.Glob is not used: it would interpret metacharacters in the
+// directory's own path, and it reports an unreadable directory as no matches.
 func RemoveTempFiles(p string) error {
 	dir := filepath.Dir(p)
 	entries, err := os.ReadDir(dir)
@@ -47,9 +42,8 @@ func RemoveTempFiles(p string) error {
 }
 
 // isTempName reports whether name is one os.CreateTemp gives the pattern
-// prefix+"*"+TempSuffix: the random part is decimal digits. Matching exactly
-// that leaves alone a file of the user's that happens to share the prefix and
-// the suffix, which beside a symlinked vault's target can be anything.
+// prefix+"*"+TempSuffix, whose random part is decimal digits. Any other name is
+// a file of the user's, which the sweep must not remove.
 func isTempName(prefix, name string) bool {
 	middle, ok := strings.CutPrefix(name, prefix)
 	if !ok {
@@ -67,26 +61,24 @@ func isTempName(prefix, name string) bool {
 	return true
 }
 
-// WriteFileAtomic writes data to the file at path p by writing to a temporary
-// file in the same directory and renaming it into place, so that a crash or
-// full disk cannot leave a truncated file. If p is a symlink, the write goes
-// through to its target. An existing file's permissions are preserved except
-// for its group and other bits, which are always cleared; otherwise
-// defaultPerm is used. The parent directory is synced afterwards so
-// that the rename survives power loss; if only that sync fails, the file is
-// durably written and the returned error wraps ErrDirSync so callers can treat
-// it as a warning rather than a failed write.
+// WriteFileAtomic writes data to a temporary file beside p and renames it into
+// place, so that a crash or full disk cannot leave a truncated file. If p is a
+// symlink, its target is replaced. An existing file keeps its owner permission
+// bits and loses its group and other bits; a new file gets defaultPerm. If only
+// syncing the directory fails, the returned error wraps ErrDirSync.
 func WriteFileAtomic(p string, data []byte, defaultPerm os.FileMode) (err error) {
-	// Resolve symlinks so that the rename replaces the target, not the link.
-	if target, evalErr := filepath.EvalSymlinks(p); evalErr == nil {
+	// A symlink whose target is away is refused, because the rename would
+	// replace the link and leave the target out of date.
+	target, err := filepath.EvalSymlinks(p)
+	if err == nil {
 		p = target
+	} else if fi, lstatErr := os.Lstat(p); lstatErr == nil && fi.Mode()&os.ModeSymlink != 0 {
+		return fmt.Errorf("the target of the symlink %s cannot be reached: %w", p, err)
 	}
 	perm := defaultPerm
 	if fi, statErr := os.Stat(p); statErr == nil {
-		// Keep the mode the file already has, so that a stricter one a user
-		// chose is not undone by a save, but never carry group or other bits
-		// across: a vault loosened by a umask, a restored archive or an rsync
-		// would otherwise stay readable by everyone through every save.
+		// Keeps a stricter mode the user chose, but not one loosened by a
+		// restored archive or an rsync.
 		perm = fi.Mode().Perm() &^ 0077
 	}
 
@@ -119,10 +111,6 @@ func WriteFileAtomic(p string, data []byte, defaultPerm os.FileMode) (err error)
 		return err
 	}
 	renamed = true
-	// The rename has already made the new content visible. Syncing the parent
-	// directory only hardens the rename against power loss, so a failure is
-	// returned wrapped in ErrDirSync for the caller to treat as a warning rather
-	// than a failed write.
 	if syncErr := syncDir(filepath.Dir(p)); syncErr != nil {
 		return fmt.Errorf("%w: %w", ErrDirSync, syncErr)
 	}

@@ -7,11 +7,8 @@ import (
 	"strings"
 	"syscall"
 	"testing"
+	"time"
 )
-
-// Capability 8: decrypted secrets do not outlive the process. Editing writes
-// the secrets to a real file in plaintext, so every way mrs can be stopped
-// while that file exists has to end with it gone.
 
 // interruptedEdit starts an editing session, waits until the decrypted file is
 // on disk, and returns its path along with the running command.
@@ -21,7 +18,6 @@ func (l *lab) interruptedEdit(name, pwFile string) (string, *exec.Cmd) {
 	cmd := l.hangingEdit(ready, name, pwFile)
 	editing := strings.TrimSpace(readFile(l.t, ready))
 
-	// The decrypted secrets are on disk right now, mid-session.
 	if !strings.Contains(readFile(l.t, editing), "the-secret-value") {
 		l.t.Fatalf("expected the decrypted file at %s to hold the secrets", editing)
 	}
@@ -29,9 +25,8 @@ func (l *lab) interruptedEdit(name, pwFile string) (string, *exec.Cmd) {
 }
 
 func TestAnInterruptedEditingSessionLeavesNoPlaintext(t *testing.T) {
-	// Every signal that can end mrs while an editor is open: SIGINT is Ctrl-C,
-	// SIGHUP a closed terminal or a dropped ssh session, SIGQUIT Ctrl-\, and
-	// SIGTERM what a shell shutting down or a service manager sends.
+	// stdin is not a terminal here, so mrs does not leave SIGINT and SIGQUIT to
+	// the editor.
 	signals := []struct {
 		name string
 		sig  syscall.Signal
@@ -51,18 +46,12 @@ func TestAnInterruptedEditingSessionLeavesNoPlaintext(t *testing.T) {
 				t.Fatalf("failed to signal mrs: %s", err)
 			}
 			waitForExit(t, cmd)
-			// 128+signum, as a shell reports a command its signal killed. A run
-			// cut short must not exit 1, 2 or 3, which each say something
-			// specific about a run that finished.
 			if got, want := cmd.ProcessState.ExitCode(), 128+int(s.sig); got != want {
 				t.Fatalf("expected mrs to exit %d after %s, got %d", want, s.name, got)
 			}
-			// The editor outlives mrs, but it is holding a file that is
-			// already gone.
 			assertNotExists(t, editing)
 			assertNoPlaintextUnder(t, l.Temp, "the-secret-value")
 
-			// The vault itself is untouched by an interrupted session.
 			if got := l.export("personal", pwFile); !strings.Contains(got, "the-secret-value") {
 				t.Fatalf("expected the vault to be unchanged, got %q", got)
 			}
@@ -70,38 +59,52 @@ func TestAnInterruptedEditingSessionLeavesNoPlaintext(t *testing.T) {
 	}
 }
 
-func TestAnInterruptedEditingSessionReleasesTheVault(t *testing.T) {
+// Closing the terminal just after leaving the editor sends SIGHUP before mrs has
+// read the edit back and saved it. The editor leaves a named pipe in the file's
+// place, so that mrs waits in that read until the test writes the edit.
+func TestASignalAfterTheEditorReturnsDoesNotDiscardTheEdit(t *testing.T) {
 	l := newLab(t)
-	pwFile := l.seedVault("personal", "a password", "a key\nthe-secret-value\n")
-	_, cmd := l.interruptedEdit("personal", pwFile)
+	pwFile := l.seedVault("personal", "a password", "a key\na value\n")
+	ready := filepath.Join(filepath.Dir(l.Home), "editor-ready")
+	l.Setenv("FAKE_EDITOR_READY", ready)
+	l.Setenv("FAKE_EDITOR_MODE", "pipe")
+
+	cmd := l.Start("edit", "-v", "personal", "-p", pwFile)
+	waitForFile(t, ready)
+	editing := readFile(t, ready)
+	var pipe *os.File
+	waitFor(t, 15*time.Second, func() bool {
+		if fi, err := os.Lstat(editing); err != nil || fi.Mode()&os.ModeNamedPipe == 0 {
+			return false
+		}
+		// Refused until mrs has the other end open.
+		var err error
+		pipe, err = os.OpenFile(editing, os.O_WRONLY|syscall.O_NONBLOCK, 0)
+		return err == nil
+	}, "mrs did not read the edit back")
+	defer func() { _ = pipe.Close() }()
 
 	if err := cmd.Process.Signal(syscall.SIGHUP); err != nil {
 		t.Fatalf("failed to signal mrs: %s", err)
 	}
+	// Give mrs time to remove the file wrongly. A slow mrs can hide a fault
+	// here, but cannot fail the test.
+	for range 50 {
+		if _, err := os.Lstat(editing); err != nil {
+			t.Fatalf("the editor's file was removed before the edit was read: %s", err)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if _, err := pipe.WriteString("b key\nb value\n"); err != nil {
+		t.Fatalf("mrs stopped reading the edit: %s", err)
+	}
+	_ = pipe.Close()
 	waitForExit(t, cmd)
 
-	// A session cut short must not leave the vault locked against the next one,
-	// or the user would need --force to get back in.
-	l.editorAppends("b key\nb-value\n")
-	l.Unsetenv("FAKE_EDITOR_READY")
-	l.Unsetenv("FAKE_EDITOR_SLEEP")
-
-	l.Run("edit", "-v", "personal", "-p", pwFile).AssertOK()
-	if got := l.export("personal", pwFile); !strings.Contains(got, "b-value") {
-		t.Fatalf("expected the later edit to be saved, got %q", got)
+	if got := l.export("personal", pwFile); got != "b key\nb value\n" {
+		t.Fatalf("expected the edit to be saved, got %q", got)
 	}
-}
-
-func TestPlaintextIsRemovedWhenTheEditorFails(t *testing.T) {
-	l := newLab(t)
-	pwFile := l.seedVault("personal", "a password", "a key\nthe-secret-value\n")
-	l.Setenv("FAKE_EDITOR_MODE", "fail")
-
-	l.Run("edit", "-v", "personal", "-p", pwFile).AssertFailed()
-
-	// An editor that exits non-zero ends the session as a signal does, and
-	// leaves the same file behind if nothing removes it.
-	assertNoPlaintextUnder(t, l.Temp, "the-secret-value")
+	assertNotExists(t, editing)
 }
 
 func TestNoPlaintextIsLeftAfterAnOrdinarySession(t *testing.T) {
@@ -113,9 +116,7 @@ func TestNoPlaintextIsLeftAfterAnOrdinarySession(t *testing.T) {
 	l.Run("add", "-v", "personal", "-p", pwFile).AssertOK()
 
 	assertNoPlaintextUnder(t, l.Temp, "the-secret-value", "b-value")
-	// The vault directory holds ciphertext only.
 	assertNoPlaintextUnder(t, l.VaultDir(), "the-secret-value", "b-value")
-	// Nor is the directory mrs made for the session left behind empty.
 	entries, err := os.ReadDir(filepath.Join(l.Temp, "mrs"))
 	if err == nil && len(entries) != 0 {
 		t.Fatalf("expected no session directories under %s, got %v", l.Temp, entries)

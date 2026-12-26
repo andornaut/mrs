@@ -2,15 +2,13 @@ package e2e
 
 import (
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 )
 
-// Capability 10: who can read a vault, and what mrs does when the filesystem
-// refuses a write.
-
-// requireUnprivileged skips a test that would prove nothing as root, since
-// root is not stopped by the permission bits the test is about.
+// requireUnprivileged skips a test that depends on permission bits, which root
+// ignores.
 func requireUnprivileged(t *testing.T) {
 	t.Helper()
 	if os.Geteuid() == 0 {
@@ -18,7 +16,6 @@ func requireUnprivileged(t *testing.T) {
 	}
 }
 
-// chmod changes a path's mode or fails the test.
 func chmod(t *testing.T, p string, mode os.FileMode) {
 	t.Helper()
 	if err := os.Chmod(p, mode); err != nil {
@@ -31,9 +28,7 @@ func TestAVaultLoosenedByHandIsTightenedWhenItIsSaved(t *testing.T) {
 	pwFile := l.seedVault("personal", "a password", "a key\na value\n")
 	path := l.VaultPath("personal")
 
-	// A umask, a restored archive or an rsync can leave a vault readable, or
-	// writable, by everyone. Saving must not carry that forward. The mode table
-	// itself is checked in internal/fs; this is the one case end to end.
+	// Other modes are tested in internal/fs.
 	chmod(t, path, 0644)
 
 	l.editorAppends("\nb key\nb value\n")
@@ -49,23 +44,22 @@ func TestAStricterVaultModeIsKept(t *testing.T) {
 	l := newLab(t)
 	pwFile := l.seedVault("personal", "a password", "a key\na value\n")
 	path := l.VaultPath("personal")
-	// A user who made their vault read-only meant it, and a save is a rename
-	// over the file rather than a write to it, so it still works.
+	// A save renames over the file, so it works on a read-only one.
 	chmod(t, path, 0400)
 
+	l.editorAppends("\nb key\nb value\n")
 	l.Run("edit", "-v", "personal", "-p", pwFile).AssertOK()
 
 	assertFileMode(t, path, 0400)
 	l.Run("export", "-v", "personal", "-p", pwFile).
 		AssertOK().
-		AssertStdoutExactly("a key\na value\n")
+		AssertStdoutExactly("a key\na value\n\nb key\nb value\n")
 }
 
 func TestTheVaultDirectoryIsTightenedWhenItIsLoose(t *testing.T) {
 	l := newLab(t)
-	l.createVault("personal", "a password")
-	// The filenames name the vaults, so a readable directory tells anyone on
-	// the machine what is kept here even though the vaults are encrypted.
+	l.addVault("personal", "a password")
+	// A readable directory shows other users the vaults' names.
 	chmod(t, l.VaultDir(), 0755)
 
 	l.Run("vault", "ls").AssertOK().AssertStdoutEquals("personal")
@@ -80,21 +74,18 @@ func TestAReadOnlyVaultDirectoryFailsTheSaveAndKeepsTheVault(t *testing.T) {
 	path := l.VaultPath("personal")
 	before := readFile(t, path)
 
-	// A vault directory on a read-only mount, or one whose permissions were
-	// changed underneath mrs. The save cannot happen, and must not damage what
-	// is already there on its way to failing.
 	chmod(t, l.VaultDir(), 0500)
 	defer chmod(t, l.VaultDir(), 0700)
 
 	l.editorWrites("a key\nreplacement\n")
-	l.Run("edit", "-v", "personal", "-p", pwFile).
+	r := l.Run("edit", "-v", "personal", "-p", pwFile).
 		AssertFailed().
+		AssertStderr("vault personal was not saved").
 		AssertStderr("permission denied")
 
 	if after := readFile(t, path); before != after {
 		t.Fatal("expected a failed save to leave the vault untouched")
 	}
-	// No half-written file was left beside it either.
 	for _, name := range l.Vaults() {
 		if strings.HasSuffix(name, ".tmp") {
 			t.Errorf("expected no temporary file after a failed save, found %q", name)
@@ -105,6 +96,18 @@ func TestAReadOnlyVaultDirectoryFailsTheSaveAndKeepsTheVault(t *testing.T) {
 	l.Run("export", "-v", "personal", "-p", pwFile).
 		AssertOK().
 		AssertStdoutExactly("a key\nthe-secret-value\n")
+
+	// What was typed is kept, encrypted, where the error said.
+	kept, err := filepath.Glob(filepath.Join(l.Temp, "mrs", "unsaved-*", filepath.Base(path)))
+	if err != nil || len(kept) != 1 {
+		t.Fatalf("expected 1 file of unsaved changes, got %v (error: %v)", kept, err)
+	}
+	r.AssertStderr(kept[0])
+	assertFileMode(t, kept[0], 0600)
+	assertNoPlaintextUnder(t, l.Temp, "replacement")
+	l.Run("export", "--file", kept[0], "-p", pwFile).
+		AssertOK().
+		AssertStdoutExactly("a key\nreplacement\n")
 }
 
 func TestAnUnreadableVaultIsReported(t *testing.T) {
@@ -115,8 +118,7 @@ func TestAnUnreadableVaultIsReported(t *testing.T) {
 	chmod(t, path, 0000)
 	defer chmod(t, path, 0600)
 
-	// The file cannot be read at all, so say why: "failed to decrypt" would
-	// send the user looking for their password instead.
+	// "failed to decrypt" would wrongly point at the password.
 	l.Run("export", "-v", "personal", "-p", pwFile).
 		AssertFailed().
 		AssertStderr("permission denied").
@@ -129,10 +131,7 @@ func TestAVaultDirectoryThatCannotBeReadIsReportedRatherThanReadAsEmpty(t *testi
 	pwFile := l.seedVault("personal", "a password", "a key\na value\n")
 	dir := l.VaultDir()
 
-	// A vault directory mrs cannot look in is not an empty one. Answering
-	// "no vaults found" reads as though the vaults were gone, which is the
-	// worst wrong answer a secrets manager can give about a directory that is
-	// still there.
+	// "no vaults found" would read as though the vaults were gone.
 	chmod(t, dir, 0000)
 	t.Cleanup(func() { _ = os.Chmod(dir, 0700) })
 

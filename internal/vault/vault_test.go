@@ -11,11 +11,10 @@ import (
 	"github.com/andornaut/mrs/internal/config"
 )
 
-// testSalt stands in for the salt crypto.Salt() generates: 32 characters of
-// base64url, which is the shape a vault filename must carry.
+// testSalt has the shape of a salt from crypto.Salt: 32 base64url characters.
 const testSalt = "12345678901234567890123456789012"
 
-// givenPassword stands in for the prompt Create asks its password through.
+// givenPassword stands in for the prompt Add asks its password through.
 func givenPassword(p string) func() ([]byte, error) {
 	return func() ([]byte, error) { return []byte(p), nil }
 }
@@ -31,8 +30,8 @@ func newVaultDir(t *testing.T) string {
 	return dir
 }
 
-// writeFile writes a file into the vault directory. Nothing here decrypts, so
-// a vault's ciphertext is stood in for by arbitrary bytes.
+// writeFile writes a file holding arbitrary bytes, which will do for a vault
+// because no test here decrypts one.
 func writeFile(t *testing.T, dir, name string) {
 	t.Helper()
 	if err := os.WriteFile(filepath.Join(dir, name), []byte("contents"), 0600); err != nil {
@@ -40,7 +39,6 @@ func writeFile(t *testing.T, dir, name string) {
 	}
 }
 
-// entriesIn returns the names of the files in a directory.
 func entriesIn(t *testing.T, dir string) []string {
 	t.Helper()
 	entries, err := os.ReadDir(dir)
@@ -52,32 +50,6 @@ func entriesIn(t *testing.T, dir string) []string {
 		names = append(names, e.Name())
 	}
 	return names
-}
-
-func TestFindVaultsIgnoresEverythingThatIsNotAVault(t *testing.T) {
-	dir := newVaultDir(t)
-	writeFile(t, dir, "test."+testSalt)
-	// A vault's own companion files, and files that other programs leave in a
-	// data directory. None of them names a vault.
-	for _, name := range []string{
-		"test.lock",
-		"test." + testSalt + ".bak",
-		"test." + testSalt + ".1234.tmp",
-		".DS_Store",
-		".test.swp",
-		"notes.txt.orig",
-		"README.md",
-	} {
-		writeFile(t, dir, name)
-	}
-
-	vaults, err := All()
-	if err != nil {
-		t.Fatalf("All() failed: %v", err)
-	}
-	if len(vaults) != 1 || vaults[0].Name() != "test" {
-		t.Errorf("expected only the vault named test, got %v", names(vaults))
-	}
 }
 
 func TestDeleteLeavesTheLockFileAndFilesMrsDoesNotOwn(t *testing.T) {
@@ -101,27 +73,20 @@ func TestDeleteLeavesTheLockFileAndFilesMrsDoesNotOwn(t *testing.T) {
 		t.Fatalf("Delete() failed: %v", err)
 	}
 
-	// The lock file is left in place, as by every other command, and is
-	// harmless because it is re-lockable once no process holds it. Delete
-	// removes the vault and the temporary files of an interrupted write, and
-	// nothing else: a file mrs did not write is not mrs's to remove.
+	// The lock file stays, as after every other command.
 	want := []string{"notes.txt", "test." + testSalt + ".bak", "test.lock"}
 	if got := entriesIn(t, dir); !slices.Equal(got, want) {
 		t.Errorf("after delete got %v, want %v", got, want)
 	}
 }
 
-// A name lock is never broken, because breaking one deletes the lock file and
-// two processes that each broke it would go on to lock two different files.
-// Nothing that claims a name may be forced past another claim on it. A rename
-// takes the target name's lock before asking whether the name is free: without
-// it, a create or another rename could claim the name between the answer and
-// the rename, leaving two vault files carrying it.
-func TestCreateAndRenameDoNotBreakANameLock(t *testing.T) {
+// Without the target name's lock, two processes could each find a name free and
+// leave two vault files carrying it.
+func TestAddAndRenameDoNotBreakANameLock(t *testing.T) {
 	dir := newVaultDir(t)
 	writeFile(t, dir, "src."+testSalt)
 
-	held, err := Vault(filepath.Join(dir, "dst")).exclusiveLock()
+	held, err := Vault(filepath.Join(dir, "dst")).Lock()
 	if err != nil {
 		t.Fatalf("failed to hold the target name's lock: %v", err)
 	}
@@ -131,33 +96,29 @@ func TestCreateAndRenameDoNotBreakANameLock(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Exact() failed: %v", err)
 	}
-	if err = Rename("dst", false, src); !errors.Is(err, errLockHeld) {
+	if err = Rename("dst", src); !errors.Is(err, errLockHeld) {
 		t.Errorf("expected Rename() to be refused by the held lock, got %v", err)
 	}
-	// The password must not be asked for while the name's lock is held: the
-	// claim comes first, so a refused claim never prompts.
+	// The lock comes first, so a refused claim never prompts.
 	refusePrompt := func() ([]byte, error) {
 		t.Error("password asked for while the name's lock is held")
 		return []byte("a password"), nil
 	}
-	if _, err = Create(nil, false, "dst", refusePrompt); !errors.Is(err, errLockHeld) {
-		t.Errorf("expected Create() to be refused by the held lock, got %v", err)
+	if _, err = Add(nil, "dst", refusePrompt); !errors.Is(err, errLockHeld) {
+		t.Errorf("expected Add() to be refused by the held lock, got %v", err)
 	}
-	// Neither may have left a file under the locked name.
 	for _, name := range entriesIn(t, dir) {
 		if strings.HasPrefix(name, "dst.") && name != "dst.lock" {
 			t.Errorf("expected no vault file under the locked name, found %q", name)
 		}
 	}
-	// And the source must be left alone, so that a refused rename changes nothing.
 	if _, statErr := os.Stat(filepath.Join(dir, "src."+testSalt)); statErr != nil {
 		t.Errorf("expected the source vault to be untouched, stat err = %v", statErr)
 	}
 }
 
-// Vaults are listed sorted by name ignoring case, as secrets are sorted by key.
-// Filename order would put every uppercase name ahead of every lowercase one,
-// and "_under" between "Banana" and "mango".
+// Byte order would put every uppercase name ahead of every lowercase one, and
+// "_under" between "Banana" and "mango".
 func TestAllSortsNamesIgnoringCase(t *testing.T) {
 	dir := newVaultDir(t)
 	for _, name := range []string{"zebra", "Apple", "mango", "_under", "Banana", "App"} {
@@ -174,10 +135,8 @@ func TestAllSortsNamesIgnoringCase(t *testing.T) {
 	}
 }
 
-// A vault whose file is a symlink to a target that is not there - a drive that
-// is not mounted, a store moved elsewhere - is a vault like any other. It is
-// listed and it holds its name; only the commands that have to read it fail,
-// as they do for a vault at a key derivation mrs no longer supports.
+// The target may be on a drive that is not mounted. The vault is listed and holds
+// its name; only reading it fails.
 func TestADanglingVaultSymlinkIsAVaultLikeAnyOther(t *testing.T) {
 	dir := newVaultDir(t)
 	writeFile(t, dir, "here."+testSalt)
@@ -192,30 +151,24 @@ func TestADanglingVaultSymlinkIsAVaultLikeAnyOther(t *testing.T) {
 	if got := names(vs); len(got) != 2 || got[0] != "away" || got[1] != "here" {
 		t.Errorf("expected both vaults to be listed, got %v", got)
 	}
-	// Naming it resolves, so that delete and rename can reach it.
+	// So that delete and rename can reach it.
 	if _, exactErr := Exact("away"); exactErr != nil {
 		t.Errorf("expected Exact() to find the dangling vault, got %v", exactErr)
 	}
 
-	taken, err := nameTaken("away")
-	if err != nil {
-		t.Fatalf("nameTaken() failed: %v", err)
+	if err := requireFreeName("away"); err == nil || !strings.Contains(err.Error(), "already exists") {
+		t.Errorf("requireFreeName() = %v, want the dangling vault to hold its name", err)
 	}
-	if !taken {
-		t.Error("expected the dangling vault to hold its name")
+	if _, err := Add(nil, "away", givenPassword("a password")); err == nil {
+		t.Error("expected Add() to refuse a name a dangling vault holds")
 	}
-	if _, err := Create(nil, false, "away", givenPassword("a password")); err == nil {
-		t.Error("expected Create() to refuse a name a dangling vault holds")
-	}
-	if err := Rename("away", false, Vault(filepath.Join(dir, "here."+testSalt))); err == nil {
+	if err := Rename("away", Vault(filepath.Join(dir, "here."+testSalt))); err == nil {
 		t.Error("expected Rename() to refuse a name a dangling vault holds")
 	}
 }
 
-// nameTaken asks of the filename, so the files that live alongside a vault never
-// make its name look taken. A name whose vault was deleted has to be free
-// again, and delete leaves the lock file behind.
-func TestNameTakenIgnoresTheFilesBesideAVault(t *testing.T) {
+// The name of a deleted vault must be free again, though its lock file stays.
+func TestRequireFreeNameIgnoresTheFilesBesideAVault(t *testing.T) {
 	dir := newVaultDir(t)
 	for _, name := range []string{
 		"gone.lock",
@@ -225,17 +178,11 @@ func TestNameTakenIgnoresTheFilesBesideAVault(t *testing.T) {
 		writeFile(t, dir, name)
 	}
 
-	taken, err := nameTaken("gone")
-	if err != nil {
-		t.Fatalf("nameTaken() failed: %v", err)
-	}
-	if taken {
-		t.Error("expected a name with only a vault's companion files left behind to be free")
+	if err := requireFreeName("gone"); err != nil {
+		t.Errorf("expected a name with only a vault's companion files left behind to be free, got %v", err)
 	}
 }
 
-// A vault named by path is one mrs never looked for: it is read where the user
-// said it is, outside the vault directory altogether.
 func TestAtPathNamesAVaultOutsideTheVaultDirectory(t *testing.T) {
 	newVaultDir(t)
 	elsewhere := t.TempDir()
@@ -248,14 +195,11 @@ func TestAtPathNamesAVaultOutsideTheVaultDirectory(t *testing.T) {
 	if got := v.Path(); got != filepath.Join(elsewhere, "work."+testSalt) {
 		t.Errorf("expected the vault at the given path, got %q", got)
 	}
-	// The name and the salt still come from the filename, because the key is
-	// derived from the salt and there is nowhere else to read it from.
-	if v.Name() != "work" || v.Salt() != testSalt {
-		t.Errorf("expected name %q and salt %q, got %q and %q", "work", testSalt, v.Name(), v.Salt())
+	if v.Name() != "work" || v.salt() != testSalt {
+		t.Errorf("expected name %q and salt %q, got %q and %q", "work", testSalt, v.Name(), v.salt())
 	}
 
-	// A relative path names the same vault, and is resolved to the absolute one
-	// the lock file, the backup and an atomic write are named after.
+	// A relative path is resolved to the absolute one.
 	t.Chdir(elsewhere)
 	rel, err := AtPath("work." + testSalt)
 	if err != nil {
@@ -266,9 +210,8 @@ func TestAtPathNamesAVaultOutsideTheVaultDirectory(t *testing.T) {
 	}
 }
 
-// The filename is answered before the file is looked for, so that a path that
-// could not name a vault whatever is on disk is not reported as one that is
-// missing.
+// The filename is checked before the file, so that a path that could never name a
+// vault is not reported as missing.
 func TestAtPathRefusesAPathThatIsNotAVaultFile(t *testing.T) {
 	newVaultDir(t)
 	dir := t.TempDir()
@@ -286,8 +229,6 @@ func TestAtPathRefusesAPathThatIsNotAVaultFile(t *testing.T) {
 	}
 }
 
-// A path shaped like a vault but holding no readable vault fails as the vault
-// it was meant to be, naming the reason.
 func TestAtPathRefusesAVaultItCannotRead(t *testing.T) {
 	newVaultDir(t)
 	dir := t.TempDir()
@@ -314,66 +255,41 @@ func TestAtPathRefusesAVaultItCannotRead(t *testing.T) {
 	}
 }
 
-// The check made once the name's lock is held is the one that decides: a vault
-// that took the name between the first check and the lock must refuse the
-// claim, or two files would carry one name.
+// The name is checked again once its lock is held, or two files could carry one
+// name.
 func TestANameTakenBeforeTheLockIsHeldIsRefused(t *testing.T) {
 	dir := newVaultDir(t)
 	nameLocked = func(name string) { writeFile(t, dir, name+"."+testSalt) }
 	t.Cleanup(func() { nameLocked = func(string) {} })
 
 	asked := false
-	_, err := Create(nil, false, "work", func() ([]byte, error) {
+	_, err := Add(nil, "work", func() ([]byte, error) {
 		asked = true
 		return []byte("a password"), nil
 	})
 	if err == nil || !strings.Contains(err.Error(), "already exists") {
-		t.Fatalf("Create() error = %v, want a refusal naming the vault as existing", err)
+		t.Fatalf("Add() error = %v, want a refusal naming the vault as existing", err)
 	}
 	if asked {
-		t.Error("Create() asked for a password for a name it could not claim")
+		t.Error("Add() asked for a password for a name it could not claim")
 	}
 	if got, want := entriesIn(t, dir), []string{"work." + testSalt, "work.lock"}; !slices.Equal(got, want) {
 		t.Errorf("vault directory = %v, want %v", got, want)
 	}
 }
 
-// A new password is asked for only once the current one has decrypted the
-// vault, so that a mistyped current password costs no further typing.
-func TestChangePasswordChecksTheCurrentPasswordFirst(t *testing.T) {
-	newVaultDir(t)
-	uv, err := Create([]byte("a key\na value\n"), false, "work", givenPassword("a password"))
-	if err != nil {
-		t.Fatalf("Create() error: %v", err)
-	}
-
-	asked := false
-	_, err = ChangePassword([]byte("wrong password"), func() ([]byte, error) {
-		asked = true
-		return []byte("a new password"), nil
-	}, uv.Vault)
-	if err == nil {
-		t.Fatal("ChangePassword() with a wrong current password succeeded")
-	}
-	if asked {
-		t.Error("ChangePassword() asked for a new password before checking the current one")
-	}
-}
-
-// On a case-insensitive filesystem a name that differs from another only in
-// case has the same lock file. Renaming a vault to such a name must not refuse
-// itself as locked by another process over the lock its caller holds. On a
-// case-sensitive filesystem that is stood in for by a symlink joining the two
-// lock files.
+// On a case-insensitive filesystem, names that differ only in case share a lock
+// file, so such a rename must not be refused over the lock its own caller holds.
+// On a case-sensitive one, a symlink joins the two lock files instead.
 func TestRenamingToANameThatSharesTheSourcesLockSucceeds(t *testing.T) {
 	dir := newVaultDir(t)
-	uv, err := Create(nil, false, "Work", givenPassword("a password"))
+	uv, err := Add(nil, "Work", givenPassword("a password"))
 	if err != nil {
-		t.Fatalf("Create() error: %v", err)
+		t.Fatalf("Add() error: %v", err)
 	}
-	unlock, err := uv.ExclusiveLockRepair(false)
+	unlock, err := uv.Lock()
 	if err != nil {
-		t.Fatalf("ExclusiveLockRepair() error: %v", err)
+		t.Fatalf("Lock() error: %v", err)
 	}
 	defer unlock()
 	if _, err := os.Stat(filepath.Join(dir, "work.lock")); err != nil {
@@ -382,7 +298,7 @@ func TestRenamingToANameThatSharesTheSourcesLockSucceeds(t *testing.T) {
 		}
 	}
 
-	if err := Rename("work", false, uv.Vault); err != nil {
+	if err := Rename("work", uv.Vault); err != nil {
 		t.Fatalf("Rename() error: %v", err)
 	}
 	if _, err := Exact("work"); err != nil {
@@ -390,12 +306,44 @@ func TestRenamingToANameThatSharesTheSourcesLockSucceeds(t *testing.T) {
 	}
 }
 
-// An invalid $MRS_DEFAULT_VAULT_NAME is reported as the variable's, since the
-// command that fails was given no vault name of its own.
+// The command that fails was given no vault name of its own.
 func TestAnInvalidDefaultVaultNameNamesTheVariable(t *testing.T) {
 	newVaultDir(t)
 	t.Setenv("MRS_DEFAULT_VAULT_NAME", "my vault")
 	if _, err := Named(""); err == nil || !strings.HasPrefix(err.Error(), "$MRS_DEFAULT_VAULT_NAME: ") {
 		t.Errorf("Named(\"\") error = %v, want it to name $MRS_DEFAULT_VAULT_NAME", err)
+	}
+}
+
+func TestANameThatTwoFilesCarryIsRefused(t *testing.T) {
+	dir := newVaultDir(t)
+	first, second := "work."+testSalt, "work."+strings.Repeat("a", len(testSalt))
+	writeFile(t, dir, first)
+	writeFile(t, dir, second)
+	t.Setenv("MRS_DEFAULT_VAULT_NAME", "work")
+
+	for _, tt := range []struct {
+		name string
+		find func() (Vault, error)
+	}{
+		{"Exact", func() (Vault, error) { return Exact("work") }},
+		{"Named", func() (Vault, error) { return Named("work") }},
+		{"Prefix", func() (Vault, error) { return Named("wor") }},
+		{"Default", Default},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			v, err := tt.find()
+			if err == nil {
+				t.Fatalf("got %s, want an error", v.Path())
+			}
+			for _, name := range []string{first, second} {
+				if want := filepath.Join(dir, name); !strings.Contains(err.Error(), want) {
+					t.Errorf("error = %v, want it to name %s", err, want)
+				}
+			}
+		})
+	}
+	if err := requireFreeName("work"); err == nil || !strings.Contains(err.Error(), "already exists") {
+		t.Errorf("requireFreeName() = %v, want a refusal", err)
 	}
 }

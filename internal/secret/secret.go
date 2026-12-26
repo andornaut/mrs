@@ -2,9 +2,11 @@ package secret
 
 import (
 	"bytes"
+	"errors"
 	"fmt"
 	"os"
 	"regexp"
+	"sync"
 
 	"github.com/andornaut/mrs/internal/crypto"
 	"github.com/andornaut/mrs/internal/prompt"
@@ -19,7 +21,8 @@ func Count(n int) string {
 	return fmt.Sprintf("%d secrets", n)
 }
 
-// Add prompts the user to add secrets to a vault
+// Add opens an editor on an empty file, adds the secrets it saves to the vault,
+// and returns how many there were.
 func Add(v vault.UnlockedVault) (int, error) {
 	b, stale, err := readSecretsForSave(v)
 	if err != nil {
@@ -27,17 +30,16 @@ func Add(v vault.UnlockedVault) (int, error) {
 	}
 	defer b.Wipe()
 
-	// Nothing to edit: an add session opens on an empty buffer.
 	nb, err := editSecrets(nil)
 	if err != nil {
 		return 0, err
 	}
+	defer saving.Unlock()
 	defer nb.Wipe()
 	if nb.Len() == 0 && !stale {
 		return 0, nil
 	}
 
-	// Combined holds the same secrets as both, so wiping those two wipes it.
 	if err := save(v, b.Combined(nb)); err != nil {
 		return 0, err
 	}
@@ -50,17 +52,15 @@ type EditOutcome int
 const (
 	// Saved means the edited secrets were written to the vault.
 	Saved EditOutcome = iota
-	// Unchanged means the editor returned the secrets as they were, so nothing
-	// was written. An editor that returns before the user has saved, as a GUI
-	// editor started without its wait flag does, ends here rather than in a
-	// report that changes were saved.
+	// Unchanged means the editor left the secrets as they were, so nothing was
+	// written. A GUI editor started without its wait flag also ends here.
 	Unchanged
 	// Cancelled means the user declined to empty the vault.
 	Cancelled
 )
 
-// Edit prompts the user to edit secrets in a vault. assumeYes accepts emptying
-// it without asking.
+// Edit opens an editor on the vault's secrets and saves what it changed.
+// assumeYes accepts emptying the vault without asking.
 func Edit(assumeYes bool, v vault.UnlockedVault) (EditOutcome, error) {
 	b, stale, err := readSecretsForSave(v)
 	if err != nil {
@@ -75,6 +75,7 @@ func Edit(assumeYes bool, v vault.UnlockedVault) (EditOutcome, error) {
 	if err != nil {
 		return 0, err
 	}
+	defer saving.Unlock()
 	defer edited.Wipe()
 	after := edited.Bytes()
 	unchanged := bytes.Equal(after, current)
@@ -83,11 +84,13 @@ func Edit(assumeYes bool, v vault.UnlockedVault) (EditOutcome, error) {
 		return Unchanged, nil
 	}
 
-	// Emptying a vault discards every secret in it at once, so confirm it
-	// rather than treating it as an ordinary edit.
 	if before > 0 && edited.Len() == 0 {
-		msg := fmt.Sprintf("This will remove all %s from vault %s. Continue?", Count(before), v)
+		msg := fmt.Sprintf("Delete %s, leaving vault %s empty?", Count(before), v)
+		// So that a signal does not wait for the answer. The user deleted every
+		// secret, so no text is lost.
+		saving.Unlock()
 		confirmed, err := prompt.Confirm(assumeYes, msg)
+		saving.Lock()
 		if err != nil {
 			return 0, err
 		}
@@ -102,24 +105,41 @@ func Edit(assumeYes bool, v vault.UnlockedVault) (EditOutcome, error) {
 	return Saved, nil
 }
 
-// save warns about duplicate keys, as every save does, and writes the secrets
-// back to the vault in the shape a vault is written in.
+// saving is held from when the editor returns until the secrets typed in it are
+// written to a vault.
+var saving sync.Mutex
+
+// FinishSave waits for a save in progress and keeps another from starting. The
+// signal handler calls it before it removes the editor's file and exits, so
+// that closing the terminal just after leaving the editor does not discard what
+// was typed. It does not wait for an open editor or an unanswered question. It
+// never releases saving, so the process must exit after it.
+func FinishSave() { saving.Lock() }
+
+// save warns about duplicate keys and writes the secrets to the vault. What
+// cannot be written there is kept, encrypted, in a file that the error names.
+// The caller holds saving.
 func save(v vault.UnlockedVault, b *secretList) error {
 	warnDuplicateKeys(b)
 	out := b.Bytes()
 	defer crypto.Wipe(out)
-	return v.Write(out)
+	err := v.Write(out)
+	if err == nil {
+		return nil
+	}
+	p, keepErr := v.WriteUnsaved(out)
+	if keepErr != nil {
+		return fmt.Errorf("vault %s was not saved, and your changes are lost: %w", v, errors.Join(err, keepErr))
+	}
+	return fmt.Errorf("vault %s was not saved: %w. Your changes are in %s, encrypted with the vault's password. "+
+		"Read that file with \"mrs export --file\", or copy it over the vault, before you log out or restart",
+		v, err, p)
 }
 
-// warnDuplicateKeys reports keys that more than one secret shares. mrs does not
-// merge them, and a search returns each of them, so the user is told rather
-// than left to discover it.
-//
-// The list is sorted, so secrets sharing a key sit within a run of fold-equal
-// keys, and only those runs are examined. No key is copied out of its secret:
-// a map keyed by string would leave an unwipeable copy of every key behind,
-// while %q below prints straight from the secret's own memory, which is the
-// exposure the warning itself has.
+// warnDuplicateKeys warns about each key that several secrets share. The list is
+// sorted, so they sit within a run of keys that differ only in case. A map keyed
+// by string would be simpler, but would leave copies of the keys that cannot be
+// wiped.
 func warnDuplicateKeys(b *secretList) {
 	for i := 0; i < len(b.secrets); {
 		j := i + 1
@@ -131,9 +151,9 @@ func warnDuplicateKeys(b *secretList) {
 	}
 }
 
-// warnDuplicateKeysInRun warns about the exactly-equal keys within one run of
-// fold-equal keys. The sort is stable, so two exact duplicates need not sit
-// beside each other when a key differing only in case arrived between them.
+// warnDuplicateKeysInRun warns about exactly equal keys within one run of keys
+// that differ only in case. Equal keys need not be adjacent in it: the sort is
+// stable, so one that differs in case can sit between them.
 func warnDuplicateKeysInRun(run []secret) {
 	if len(run) < 2 {
 		return
@@ -156,27 +176,21 @@ func warnDuplicateKeysInRun(run []secret) {
 	}
 }
 
-// Validate reports whether mrs can read the given secrets back. Every command
-// that reads a vault parses its contents first, so contents that fail here
-// would leave a vault that only export can read.
-//
-// It warns about duplicate keys as a save does, because it has parsed the
-// secrets and so can. An import is where duplicates arrive, so it is the one
-// moment the warning is most worth having, and a caller that only heard it on
-// the next save would hear it about a file it no longer has.
-func Validate(b []byte) error {
+// Import returns the contents of an import file as a save writes them. It warns
+// about duplicate keys as a save does, and refuses contents that mrs could not
+// read back. The caller wipes both slices.
+func Import(b []byte) ([]byte, error) {
 	parsed, err := parseSecrets(b)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	defer parsed.Wipe()
 	warnDuplicateKeys(parsed)
-	return nil
+	return parsed.Bytes(), nil
 }
 
-// Search returns the secrets from a vault that match a regular expression, in
-// the shape a vault is written in, along with how many matched. The caller is
-// responsible for wiping the returned slice.
+// Search returns the vault's secrets that match r, as a vault is written, and
+// how many matched. The caller wipes the returned slice.
 func Search(r *regexp.Regexp, includeValues bool, v vault.UnlockedVault) ([]byte, int, error) {
 	b, err := readSecrets(v)
 	if err != nil {
@@ -185,7 +199,6 @@ func Search(r *regexp.Regexp, includeValues bool, v vault.UnlockedVault) ([]byte
 	defer b.Wipe()
 
 	matched := b.Search(r, includeValues)
-	// Bytes copies, which has to happen before the deferred wipe: a match holds
-	// the same memory as the secret it was found in.
+	// Bytes copies, so the result survives the deferred wipe.
 	return matched.Bytes(), matched.Len(), nil
 }

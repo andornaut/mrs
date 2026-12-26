@@ -2,6 +2,8 @@ package secret
 
 import (
 	"bytes"
+	"fmt"
+	"os"
 	"regexp"
 	"slices"
 	"testing"
@@ -9,8 +11,52 @@ import (
 	"github.com/andornaut/mrs/internal/crypto"
 )
 
+// TestMain gives every test one temporary directory, because internal/fs
+// remembers the one it creates for as long as the process runs.
+func TestMain(m *testing.M) {
+	os.Exit(func() int {
+		dir, err := os.MkdirTemp("", "mrs-secret-test")
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "failed to create the temporary directory: %s\n", err)
+			return 1
+		}
+		defer func() { _ = os.RemoveAll(dir) }()
+		if err := os.Setenv("MRS_TEMP", dir); err != nil {
+			fmt.Fprintf(os.Stderr, "failed to set $MRS_TEMP: %s\n", err)
+			return 1
+		}
+		return m.Run()
+	}())
+}
+
+// The editor's file is gone once editSecrets returns, so a signal must already
+// be made to wait for the save by then.
+func TestAnEditIsHeldForItsSaveWhenTheEditorReturns(t *testing.T) {
+	t.Setenv("VISUAL", "true")
+
+	edited, err := editSecrets([]byte("a key\na value\n"))
+	if err != nil {
+		t.Fatalf("editSecrets() error: %v", err)
+	}
+	defer edited.Wipe()
+	if saving.TryLock() {
+		t.Error("editSecrets() returned without holding saving")
+	}
+	saving.Unlock()
+
+	// A failure leaves nothing to save, so nothing to wait for.
+	t.Setenv("VISUAL", "rm")
+	if _, err := editSecrets(nil); err == nil {
+		t.Fatal("editSecrets() succeeded though the editor removed the file")
+	}
+	if !saving.TryLock() {
+		t.Fatal("editSecrets() failed and still holds saving")
+	}
+	saving.Unlock()
+}
+
 func TestEveryLineIsPartOfASecretIncludingOneThatBeginsWithAHash(t *testing.T) {
-	// Every line is a line of secrets, including one that begins with a "#".
+	// A line that begins with a "#" is not a comment.
 	input := `
 Key1
 Value1
@@ -54,8 +100,8 @@ func TestParseSecretsPreservesWhitespaceWithinSecrets(t *testing.T) {
 }
 
 func TestASearchLooksAtKeysAndAtValuesOnlyWithFull(t *testing.T) {
-	// "red" appears in two values and in no key, so it tells the two searches
-	// apart: without it, a key search that also matched values would pass.
+	// "red" appears in two values and in no key, so that a key search that also
+	// matched values would fail.
 	b := newSecretList([]secret{
 		secret("Apple\ncolor: red"),
 		secret("Banana\ncolor: yellow"),
@@ -88,10 +134,7 @@ func TestASearchLooksAtKeysAndAtValuesOnlyWithFull(t *testing.T) {
 	}
 }
 
-// Secrets are ordered by key ignoring case, so "apple" sorts before "Zebra"
-// rather than after every capital letter, which comparing bytes would give.
-// Keys that differ only in length are ordered by it, so a key that is another's
-// prefix comes first.
+// A key that is another's prefix comes first.
 func TestSecretsAreSortedIgnoringCase(t *testing.T) {
 	b := newSecretList([]secret{
 		secret("Zebra\nvalue"),
@@ -114,10 +157,27 @@ func TestSecretsAreSortedIgnoringCase(t *testing.T) {
 	}
 }
 
+// A sort that is not stable shuffles secrets that share a key, but only in a
+// list too long for it to sort by insertion.
+func TestSecretsSharingAKeyKeepTheirOrder(t *testing.T) {
+	secrets := make([]secret, 100)
+	for i := range secrets {
+		key := []string{"Shared", "other", "shared"}[i%3]
+		secrets[i] = secret(fmt.Sprintf("%s\n%03d\n", key, i))
+	}
+	b := newSecretList(secrets)
+
+	for i := 1; i < b.Len(); i++ {
+		prev, next := b.secrets[i-1], b.secrets[i]
+		if compareFold(prev.Key(), next.Key()) == 0 && string(prev[len(prev.Key()):]) > string(next[len(next.Key()):]) {
+			t.Fatalf("%q was sorted before %q, which was typed first", prev, next)
+		}
+	}
+}
+
 func TestCombiningTwoListsKeepsBothInKeyOrder(t *testing.T) {
-	// The concatenation order differs from key order, and only a
-	// case-insensitive sort puts "A" before "b", so a Combined that stopped
-	// re-sorting, or sorted by bytes, fails here.
+	// Out of key order when concatenated, so that a Combined that did not sort
+	// would fail.
 	b1 := newSecretList([]secret{secret(`b
 val`)})
 	b2 := newSecretList([]secret{secret(`A
@@ -147,9 +207,6 @@ More Value`)
 	}
 }
 
-// The rules that make wiping mean anything: a secretList owns copies of what it
-// was parsed from, wiping it clears them, and what it hands back is a copy that
-// the wipe does not reach.
 func TestASecretListOwnsAndWipesItsSecrets(t *testing.T) {
 	plaintext := []byte("Key1\nValue1\n\nKey2\nValue2\n")
 	b, err := parseSecrets(plaintext)
@@ -157,15 +214,13 @@ func TestASecretListOwnsAndWipesItsSecrets(t *testing.T) {
 		t.Fatalf("parseSecrets failed: %v", err)
 	}
 
-	// Wiping what it was parsed from leaves the secretList intact, so a caller
-	// can clear the vault's plaintext as soon as it has been read.
+	// A caller can wipe the plaintext as soon as it has been parsed.
 	crypto.Wipe(plaintext)
 	if got := string(b.secrets[0]); got != "Key1\nValue1\n" {
 		t.Errorf("expected the secretList to hold its own copy, got %q", got)
 	}
 
-	// What it hands back outlives the wipe, which is what lets Search return
-	// matches and then clear everything it read.
+	// Bytes returns a copy, so that Search can return matches and wipe the rest.
 	out := b.Bytes()
 	if got := string(out); got != "Key1\nValue1\n\nKey2\nValue2\n" {
 		t.Fatalf("Bytes() = %q", got)
@@ -182,10 +237,7 @@ func TestASecretListOwnsAndWipesItsSecrets(t *testing.T) {
 	}
 }
 
-// A trailing carriage return is the tail of a CRLF, so every one of them goes.
-// A line is re-read after a save with the newline written back on the end of
-// it, so stripping one at a time would shed another from a value ending in one
-// on every save, silently, until none was left.
+// Stripping one at a time would remove another on every save.
 func TestEveryTrailingCarriageReturnIsStripped(t *testing.T) {
 	for desc, tt := range map[string]struct{ in, want string }{
 		"a CRLF line ending":       {"key\r\nvalue\r\n", "key\nvalue\n"},
@@ -205,10 +257,8 @@ func TestEveryTrailingCarriageReturnIsStripped(t *testing.T) {
 	}
 }
 
-// What a vault holds is what parseSecrets made of the file the editor saved,
-// written back out by Bytes and parsed again the next time the vault is opened.
-// A first parse may normalise, but the second has to be a fixed point, or a
-// vault would drift every time it was saved.
+// A first parse may normalise, but parsing what Bytes wrote must change nothing,
+// or a vault would drift every time it was saved.
 func FuzzParseSecretsRoundTripsWhatItAccepts(f *testing.F) {
 	for _, seed := range []string{
 		"",
@@ -232,8 +282,7 @@ func FuzzParseSecretsRoundTripsWhatItAccepts(f *testing.F) {
 	f.Fuzz(func(t *testing.T, in []byte) {
 		first, err := parseSecrets(in)
 		if err != nil {
-			// The only refusal is a line past the limit, which needs an input
-			// at least that long.
+			// The only refusal is a line past the limit.
 			if len(in) > maxLineLen {
 				t.Skip()
 			}
@@ -249,10 +298,8 @@ func FuzzParseSecretsRoundTripsWhatItAccepts(f *testing.F) {
 			t.Fatalf("parsing is not a fixed point for %q:\n first  %q\n second %q", in, out, again)
 		}
 
-		// The shape that makes the round trip hold: a secret ends in a newline,
-		// so that the blank line Bytes writes between two of them is a
-		// separator, and holds no blank line of its own for the next parse to
-		// split it on.
+		// The round trip needs every secret to end in a newline and to hold no
+		// blank line, which the next parse would split it on.
 		for _, s := range first.secrets {
 			if len(s) == 0 {
 				t.Fatalf("parseSecrets(%q) kept an empty secret", in)
@@ -269,9 +316,7 @@ func FuzzParseSecretsRoundTripsWhatItAccepts(f *testing.F) {
 	})
 }
 
-// A byte order mark, which an editor on Windows may begin a file with, is not
-// part of the first key: the key is found by a search anchored at its start,
-// and is the same key as one typed without it.
+// An editor on Windows may begin a file with a byte order mark.
 func TestALeadingByteOrderMarkIsNotPartOfTheFirstKey(t *testing.T) {
 	b, err := parseSecrets([]byte("\xef\xbb\xbfaws\r\nkey one\r\n\r\nbank\r\nacct\r\n"))
 	if err != nil {
@@ -325,7 +370,6 @@ func TestByteOrderMarksInContentSurviveSerialization(t *testing.T) {
 	}
 }
 
-// A line of exactly the limit is a secret; one byte more is refused.
 func TestALineIsRefusedOnlyBeyondTheLimit(t *testing.T) {
 	line := bytes.Repeat([]byte("x"), maxLineLen)
 	b, err := parseSecrets(append([]byte("key\n"), append(line, '\n')...))

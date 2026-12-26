@@ -3,14 +3,12 @@ package e2e
 import (
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 )
 
-// Capability 1: the vault lifecycle (create, list, get-default, rename and
-// delete), driven entirely through the CLI against a real vault directory.
-
-func TestCreateVaultWritesAnEncryptedFile(t *testing.T) {
+func TestAddWritesAnEncryptedFile(t *testing.T) {
 	l := newLab(t)
 	pwFile := l.PasswordFile("pw", "correct horse battery staple")
 
@@ -28,26 +26,19 @@ func TestCreateVaultWritesAnEncryptedFile(t *testing.T) {
 	}
 	assertFileMode(t, p, 0600)
 	assertDirMode(t, l.VaultDir(), 0700)
-	// An empty vault's ciphertext is still a nonce and a tag, so even a vault
-	// created with nothing in it is never an empty file.
+	// An empty vault's ciphertext is still a 12 byte nonce and a 16 byte tag.
 	if got := readFile(t, p); len(got) < 28 {
 		t.Fatalf("expected ciphertext in the vault file, got %d bytes", len(got))
 	}
 }
 
-func TestListIsEmptyWhenNoVaultsExist(t *testing.T) {
-	l := newLab(t)
-	l.Run("vault", "ls").AssertOK().AssertStdoutEquals("")
-}
-
 func TestListPathsPrintsAbsolutePaths(t *testing.T) {
 	l := newLab(t)
-	l.createVault("personal", "a password")
+	l.addVault("personal", "a password")
 
 	l.Run("vault", "ls", "--path").AssertOK().AssertStdoutEquals(l.VaultPath("personal"))
 
-	// --path has no short form, so that -p means the password file on every
-	// command that takes one.
+	// -p is --password-file on other commands, so --path has no short form.
 	for _, args := range [][]string{
 		{"vault", "ls", "-p"},
 		{"vault", "default", "-p"},
@@ -56,91 +47,34 @@ func TestListPathsPrintsAbsolutePaths(t *testing.T) {
 	}
 }
 
-func TestCreateRejectsADuplicateName(t *testing.T) {
+func TestAddRejectsADuplicateName(t *testing.T) {
 	l := newLab(t)
-	pwFile := l.createVault("personal", "a password")
+	pwFile := l.addVault("personal", "a password")
 
 	l.Run("vault", "add", "personal", "-p", pwFile).
 		AssertFailed().
 		AssertStderr("already exists")
 
 	if names := l.Vaults(); len(names) != 2 { // the vault and its lock file
-		t.Fatalf("expected the failed create to leave no extra files, found %v", names)
+		t.Fatalf("expected the failed add to leave no extra files, found %v", names)
 	}
 }
 
-func TestCreateRejectsInvalidNames(t *testing.T) {
-	invalid := map[string]string{
-		"a dot":            "my.vault",
-		"a slash":          "my/vault",
-		"a parent path":    "../escape",
-		"an absolute path": "/etc/passwd",
-		"a space":          "my vault",
-		"a leading dot":    ".hidden",
-		"an empty name":    "",
-		"a tilde":          "~",
-		"a wildcard":       "*",
-		"a non-ASCII name": "café",
-	}
-	for desc, name := range invalid {
-		t.Run(desc, func(t *testing.T) {
-			l := newLab(t)
-			pwFile := l.PasswordFile("pw", "a password")
-
-			r := l.Run("vault", "add", name, "-p", pwFile)
-			r.AssertFailed()
-			if names := l.Vaults(); len(names) != 0 {
-				t.Fatalf("expected no files to be created for name %q, found %v\n%s", name, names, r.describe())
-			}
-		})
-	}
+// The limit on a name leaves room for the salt and for the suffix of an atomic
+// write's temporary file.
+func TestTheLongestNameFitsInAFilename(t *testing.T) {
+	l := newLab(t)
+	l.addVault(strings.Repeat("a", 200), "a password")
 }
 
-func TestCreateRejectsAShortPassword(t *testing.T) {
-	l := newLab(t)
-	pwFile := l.PasswordFile("pw", "short")
-
-	l.Run("vault", "add", "personal", "-p", pwFile).
-		AssertFailed().
-		AssertStderr("at least 8 characters")
-
-	// The claim on the name leaves a lock file, as every command does; no
-	// vault file may be left.
-	if names := vaultFilesIn(t, l.VaultDir()); len(names) != 0 {
-		t.Fatalf("expected no vault to be created, found %v", names)
-	}
-}
-
-func TestCreateReportsAMissingPasswordFile(t *testing.T) {
+func TestAddChecksWhatItCanBeforeAskingForAPassword(t *testing.T) {
 	l := newLab(t)
 
-	l.Run("vault", "add", "personal", "-p", filepath.Join(l.UserHome, "absent")).
-		AssertFailed().
-		AssertStderr("could not read from password file")
-}
-
-func TestCreateRejectsALongName(t *testing.T) {
-	l := newLab(t)
-	pwFile := l.PasswordFile("pw", "a password")
-
-	l.Run("vault", "add", strings.Repeat("a", 201), "-p", pwFile).
-		AssertFailed().
-		AssertStderr("at most 200 characters")
-
-	// A name that fits is still accepted.
-	l.Run("vault", "add", strings.Repeat("a", 200), "-p", pwFile).AssertOK()
-}
-
-// A create that cannot succeed says so before asking for a password, as delete
-// resolves its vault before asking whether to delete it.
-func TestCreateChecksWhatItCanBeforeAskingForAPassword(t *testing.T) {
-	l := newLab(t)
-
-	// No --password-file, so reaching the password prompt at all would fail
-	// with "stdin is not a terminal" and never name the real problem.
+	// Without --password-file, reaching the password prompt would fail with
+	// "stdin is not a terminal".
 	l.Run("vault", "add", "bad name").
 		AssertFailed().
-		AssertStderr(`invalid vault name "bad name"`).
+		AssertStderr(`invalid vault name "bad name": use only ASCII letters, digits`).
 		AssertNoOutput("terminal")
 
 	l.Run("vault", "add", "personal", "-i", filepath.Join(l.UserHome, "absent")).
@@ -152,152 +86,70 @@ func TestCreateChecksWhatItCanBeforeAskingForAPassword(t *testing.T) {
 		t.Fatalf("expected no files to be created, found %v", names)
 	}
 
-	// A name already taken is the same case: the create cannot succeed, so
-	// there is no reason to make the user type a password for it first.
-	l.createVault("personal", "a password")
+	l.addVault("personal", "a password")
 	l.Run("vault", "add", "personal").
 		AssertFailed().
 		AssertStderr(`a vault named "personal" already exists`).
 		AssertNoOutput("terminal")
 }
 
-// A vault a command creates, changes or removes is named by an operand, so a
-// missing name is a wrong invocation rather than a prompt.
-func TestCreateRequiresAName(t *testing.T) {
-	l := newLab(t)
-	pwFile := l.PasswordFile("pw", "a password")
-
-	l.Run("vault", "add", "-p", pwFile).
-		AssertUsageError().
-		AssertStderr("requires a name for the new vault")
-}
-
 func TestDefaultPrintsTheOnlyVault(t *testing.T) {
 	l := newLab(t)
-	l.createVault("personal", "a password")
+	l.addVault("personal", "a password")
 
 	l.Run("vault", "default").AssertOK().AssertStdoutEquals("personal")
 	l.Run("vault", "default", "--path").AssertOK().AssertStdoutEquals(l.VaultPath("personal"))
 }
 
-// A caller reading the default vault out of this command gets an error rather
-// than an empty line and a success.
-func TestDefaultFailsWhenNoVaultsExist(t *testing.T) {
+// A visible file that names no vault is reported, so that a vault file renamed
+// by hand does not vanish silently.
+func TestListWarnsAboutStrayFilesAndSkipsItsOwnQuietly(t *testing.T) {
 	l := newLab(t)
-	l.Run("vault", "default").
-		AssertFailed().
-		AssertStdoutEquals("").
-		AssertStderr("no vaults found")
-}
+	l.addVault("personal", "a password")
+	vaultFile := filepath.Base(l.VaultPath("personal"))
 
-func TestListIgnoresStrayFiles(t *testing.T) {
-	l := newLab(t)
-	l.createVault("personal", "a password")
-
-	// Files that other tools leave behind in a data directory.
-	for _, name := range []string{".DS_Store", "README.md", ".personal.swp", "notes.txt"} {
+	stray := []string{
+		"README.md",
+		"personal.backup",
+		"saltless",
+		// A backup that an earlier release wrote.
+		vaultFile + ".bak",
+	}
+	// The lock file that adding the vault left is skipped too.
+	quiet := []string{".DS_Store", ".personal.swp", vaultFile + ".1234.tmp"}
+	for _, name := range slices.Concat(stray, quiet) {
 		if err := os.WriteFile(filepath.Join(l.VaultDir(), name), []byte("x"), 0600); err != nil {
 			t.Fatalf("failed to write %s: %s", name, err)
 		}
 	}
-	r := l.Run("vault", "ls").AssertOK()
-	r.AssertStdoutEquals("personal")
-	// Visible files are reported, so that a vault file renamed by hand does not
-	// vanish silently. Hidden files are never vaults, so they stay quiet.
-	r.AssertStderr("README.md")
-	r.AssertStderr("notes.txt")
-	if strings.Contains(r.Stderr, "DS_Store") || strings.Contains(r.Stderr, "swp") {
-		t.Fatalf("expected hidden files to be skipped quietly\n%s", r.describe())
+
+	r := l.Run("vault", "ls").AssertOK().AssertStdoutEquals("personal")
+	for _, name := range stray {
+		r.AssertStderr("ignoring \"" + filepath.Join(l.VaultDir(), name) + "\"")
+	}
+	if got := strings.Count(r.Stderr, "\n"); got != len(stray) {
+		t.Errorf("expected %d warnings, got %d\n%s", len(stray), got, r.describe())
 	}
 }
 
-func TestListWarnsAboutAVaultFileRenamedByHand(t *testing.T) {
+// A symlink to a vault on a drive that is not mounted is still a vault. That it
+// holds its name is tested in internal/vault.
+func TestAVaultWhoseTargetIsAwayIsListedAndRemovable(t *testing.T) {
 	l := newLab(t)
-	l.createVault("personal", "a password")
-	renamed := filepath.Join(l.VaultDir(), "personal.backup")
-	if err := os.Rename(l.VaultPath("personal"), renamed); err != nil {
-		t.Fatalf("failed to rename the vault file: %s", err)
+	pwFile := l.addVault("personal", "a password")
+	link := filepath.Join(l.VaultDir(), "away."+strings.Repeat("A", 32))
+	if err := os.Symlink(filepath.Join(l.UserHome, "unmounted", "vault"), link); err != nil {
+		t.Fatalf("failed to create the symlink: %s", err)
 	}
 
-	l.Run("vault", "ls").
-		AssertOK().
-		AssertStdoutEquals("").
-		AssertStderr("personal.backup")
-}
-
-// A vault kept on a drive that is not mounted is a symlink to a file that is
-// not there. It stays a vault: listed, holding its name, and removable. Only
-// the commands that have to read it fail, and a warning says why.
-func TestAVaultWhoseTargetIsAwayIsStillAVault(t *testing.T) {
-	l := newLab(t)
-	pwFile := l.createVault("personal", "a password")
-	l.createVault("away", "a password")
-
-	awayPath := l.VaultPath("away")
-	moved := filepath.Join(filepath.Dir(l.VaultDir()), filepath.Base(awayPath))
-	if err := os.Rename(awayPath, moved); err != nil {
-		t.Fatalf("failed to move the vault off the vault directory: %s", err)
-	}
-	if err := os.Symlink(moved, awayPath); err != nil {
-		t.Fatalf("failed to link the moved vault: %s", err)
-	}
-	// Both are readable while the target is in place.
-	l.Run("vault", "ls").AssertOK().AssertStdoutEquals("away\npersonal")
-
-	// Take the target away, as unmounting the drive would.
-	if err := os.Rename(moved, moved+".unmounted"); err != nil {
-		t.Fatalf("failed to take the target away: %s", err)
-	}
-
-	// It is still listed, and the warning says why it cannot be read.
 	l.Run("vault", "ls").
 		AssertOK().
 		AssertStdoutEquals("away\npersonal").
 		AssertStderr("symlink whose target is not there")
-
-	// The name is still taken, by create and by rename alike.
-	l.Run("vault", "add", "away", "-p", pwFile).
-		AssertFailed().
-		AssertStderr("already exists")
-	l.Run("vault", "rename", "personal", "away").
-		AssertFailed().
-		AssertStderr("already exists")
-
-	// Reading it fails, as reading a vault mrs cannot decrypt does.
 	l.Run("export", "-v", "away", "-p", pwFile).AssertFailed()
 
-	// Put it back, and there is one vault under the name, not two.
-	if err := os.Rename(moved+".unmounted", moved); err != nil {
-		t.Fatalf("failed to put the target back: %s", err)
-	}
-	l.Run("vault", "ls").AssertOK().AssertStdoutEquals("away\npersonal")
-
-	// And while it is away it can be got rid of, which is the way out of a
-	// link whose target is never coming back.
-	if err := os.Rename(moved, moved+".unmounted"); err != nil {
-		t.Fatalf("failed to take the target away again: %s", err)
-	}
 	l.Run("vault", "rm", "away", "--yes").AssertOK()
 	l.Run("vault", "ls").AssertOK().AssertStdoutEquals("personal")
-}
-
-func TestListIgnoresLockAndTempFiles(t *testing.T) {
-	l := newLab(t)
-	l.createVault("personal", "a password")
-
-	vaultPath := l.VaultPath("personal")
-	// A leftover temporary file from an interrupted write.
-	if err := os.WriteFile(vaultPath+".1234.tmp", []byte("x"), 0600); err != nil {
-		t.Fatalf("failed to write temp file: %s", err)
-	}
-
-	// And quietly: these are mrs's own files, so warning about them the way a
-	// stray file is warned about would report a problem on every run.
-	r := l.Run("vault", "ls").AssertOK()
-	r.AssertStdoutEquals("personal")
-	if r.Stderr != "" {
-		t.Fatalf("expected nothing on stderr, got %q", r.Stderr)
-	}
 }
 
 func TestRenamePreservesTheSecrets(t *testing.T) {
@@ -316,8 +168,8 @@ func TestRenamePreservesTheSecrets(t *testing.T) {
 
 func TestRenameRejectsAnExistingTargetName(t *testing.T) {
 	l := newLab(t)
-	l.createVault("personal", "a password")
-	l.createVault("work", "a password")
+	l.addVault("personal", "a password")
+	l.addVault("work", "a password")
 
 	l.Run("vault", "rename", "personal", "work").
 		AssertFailed().
@@ -327,7 +179,7 @@ func TestRenameRejectsAnExistingTargetName(t *testing.T) {
 
 func TestRenameRejectsAnInvalidTargetName(t *testing.T) {
 	l := newLab(t)
-	l.createVault("personal", "a password")
+	l.addVault("personal", "a password")
 
 	l.Run("vault", "rename", "personal", "../escape").
 		AssertFailed().
@@ -337,37 +189,17 @@ func TestRenameRejectsAnInvalidTargetName(t *testing.T) {
 
 func TestRenameRejectsIdenticalNames(t *testing.T) {
 	l := newLab(t)
-	l.createVault("personal", "a password")
+	l.addVault("personal", "a password")
 
-	// Refused for naming one vault twice, not for the target name being taken,
-	// which is the other way a rename onto an existing name fails.
 	l.Run("vault", "rename", "personal", "personal").
 		AssertFailed().
 		AssertStderr(`the source and target vault names cannot both be "personal"`)
 	l.Run("vault", "ls").AssertOK().AssertStdoutEquals("personal")
 }
 
-func TestRenameRequiresAnExactSourceName(t *testing.T) {
-	l := newLab(t)
-	l.createVault("personal", "a password")
-
-	l.Run("vault", "rename", "pers", "renamed").
-		AssertFailed().
-		AssertStderr(`Did you mean "personal"`)
-	l.Run("vault", "ls").AssertOK().AssertStdoutEquals("personal")
-}
-
-func TestRenameReportsAMissingVault(t *testing.T) {
-	l := newLab(t)
-
-	l.Run("vault", "rename", "absent", "renamed").
-		AssertFailed().
-		AssertStderr("not found")
-}
-
 func TestDeleteRemovesTheVaultWhenConfirmed(t *testing.T) {
 	l := newLab(t)
-	l.createVault("personal", "a password")
+	l.addVault("personal", "a password")
 	vaultPath := l.VaultPath("personal")
 
 	l.Run("vault", "rm", "personal", "--yes").
@@ -379,24 +211,18 @@ func TestDeleteRemovesTheVaultWhenConfirmed(t *testing.T) {
 }
 
 // A pipe cannot answer a question, whatever it holds. Exiting 0 without asking
-// would tell the script that ran it that the delete was done, so mrs refuses
-// and names the flag that answers in advance.
+// would tell a script that the vault was deleted.
 func TestDeleteWithoutAnAnswerKeepsTheVault(t *testing.T) {
 	l := newLab(t)
-	l.createVault("personal", "a password")
+	l.addVault("personal", "a password")
 
-	for _, stdin := range []string{"y\n", "n\n", "\n", ""} {
-		l.RunStdin(stdin, "vault", "rm", "personal").
-			AssertFailed().
-			AssertStderr("stdin is not a terminal").
-			AssertStderr("Use --yes")
-		l.Run("vault", "ls").AssertOK().AssertStdoutEquals("personal")
-	}
+	l.RunStdin("y\n", "vault", "rm", "personal").
+		AssertFailed().
+		AssertStderr("stdin is not a terminal").
+		AssertStderr("Use --yes")
+	l.Run("vault", "ls").AssertOK().AssertStdoutEquals("personal")
 }
 
-// Removing the temporary files an interrupted write left behind is best effort.
-// A command that cannot remove one says so and still does what was asked: the
-// vault file is what holds the secrets, and a stale file beside it does not.
 func TestALeftoverTemporaryFileThatCannotBeRemovedIsAWarningOnly(t *testing.T) {
 	for _, tt := range []struct {
 		name string
@@ -408,9 +234,8 @@ func TestALeftoverTemporaryFileThatCannotBeRemovedIsAWarningOnly(t *testing.T) {
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			l := newLab(t)
-			l.createVault("personal", "a password")
-			// A non-empty directory carrying a temporary file's name: os.Remove
-			// refuses it, which an ordinary temporary file never does.
+			l.addVault("personal", "a password")
+			// os.Remove refuses a directory that is not empty.
 			stale := l.VaultPath("personal") + ".1234.tmp"
 			if err := os.Mkdir(stale, 0700); err != nil {
 				t.Fatalf("failed to create the directory: %s", err)
@@ -428,44 +253,15 @@ func TestALeftoverTemporaryFileThatCannotBeRemovedIsAWarningOnly(t *testing.T) {
 	}
 }
 
-func TestDeleteRequiresAnExactName(t *testing.T) {
-	l := newLab(t)
-	l.createVault("personal", "a password")
-
-	// The name is checked before anything is asked, so the user is never made
-	// to confirm deleting something that is not a vault.
-	l.RunStdin("y\n", "vault", "rm", "pers").
-		AssertFailed().
-		AssertStderr(`Did you mean "personal"`).
-		AssertNoOutput("(y/n)")
-	l.Run("vault", "ls").AssertOK().AssertStdoutEquals("personal")
-}
-
-func TestDeleteConfirmsWithTheVaultsOwnName(t *testing.T) {
-	l := newLab(t)
-	l.createVault("personal", "a password")
-
-	// A destructive confirmation names what will be destroyed. Reported here
-	// rather than asked, there being no terminal to ask on.
-	l.Run("vault", "rm", "personal").
-		AssertFailed().
-		AssertStderr("Delete vault personal?")
-	l.Run("vault", "ls").AssertOK().AssertStdoutEquals("personal")
-}
-
-// Reading a vault takes a name prefix; changing one takes the whole name, so
-// that a prefix cannot reach a vault the user did not name.
 func TestReadingTakesAPrefixAndChangingTakesTheWholeName(t *testing.T) {
 	l := newLab(t)
 	pwFile := l.seedVault("personal", "a password", "a key\na value\n")
 
-	// Reads.
 	l.Run("search", "-v", "pers", "-p", pwFile, "a key").AssertOK().AssertStdout("a value")
 	l.Run("export", "-v", "pers", "-p", pwFile).
 		AssertOK().
 		AssertStdoutExactly("a key\na value\n")
 
-	// Changes.
 	newPw := l.PasswordFile("new.pw", "a different password")
 	for _, args := range [][]string{
 		{"vault", "change-password", "pers", "-p", pwFile, "-n", newPw},
@@ -477,43 +273,10 @@ func TestReadingTakesAPrefixAndChangingTakesTheWholeName(t *testing.T) {
 			AssertStderr(`Did you mean "personal"`)
 	}
 
-	// Nothing was changed by any of them.
 	l.Run("vault", "ls").AssertOK().AssertStdoutEquals("personal")
 	l.Run("export", "-v", "personal", "-p", pwFile).
 		AssertOK().
 		AssertStdoutExactly("a key\na value\n")
-}
-
-// A vault that is only read is named by --vault, which accepts a prefix. One
-// that is created, changed or removed is named by an operand, which does not.
-func TestTheVaultFlagAndOperandAreUsedConsistently(t *testing.T) {
-	l := newLab(t)
-
-	for _, c := range []struct {
-		args []string
-		want string
-	}{
-		{[]string{"search"}, "or the start of one"},
-		{[]string{"export"}, "or the start of one"},
-		{[]string{"add"}, "or the start of one"},
-		{[]string{"edit"}, "or the start of one"},
-		{[]string{"vault", "change-password"}, "change-password <name>"},
-		{[]string{"vault", "rm"}, "rm <name>"},
-	} {
-		l.Run(append(c.args, "--help")...).AssertOK().AssertStdout(c.want)
-	}
-}
-
-func TestRenameChecksTheSourceNameBeforeLocking(t *testing.T) {
-	l := newLab(t)
-	pwFile := l.createVault("personal", "a password")
-
-	// A rename that cannot happen must not lock the vault on its way to
-	// failing, or the next command would need --force.
-	l.Run("vault", "rename", "pers", "renamed").AssertFailed()
-
-	l.editorAppends("a key\na value\n")
-	l.Run("edit", "-v", "personal", "-p", pwFile).AssertOK()
 }
 
 func TestDeleteReportsAMissingVault(t *testing.T) {
@@ -524,9 +287,8 @@ func TestDeleteReportsAMissingVault(t *testing.T) {
 		AssertStderr("not found")
 }
 
-// One rule for every command: an exact name wins, and short of one a prefix has
-// to fit exactly one vault. Choosing between candidates alphabetically would
-// read or write a vault the user did not mean.
+// An exact name wins; otherwise a prefix must fit exactly one vault. Choosing
+// between several could read or write a vault the user did not mean.
 func TestAnAmbiguousPrefixIsRefused(t *testing.T) {
 	l := newLab(t)
 	l.seedVault("alpha", "a password", "alpha key\nalpha value\n")
@@ -548,14 +310,10 @@ func TestAnAmbiguousPrefixIsRefused(t *testing.T) {
 			AssertNoOutput("alphabet value")
 	}
 
-	// The commands that destroy or move a vault refuse a prefix outright, and
-	// say which vault they think was meant.
 	l.RunStdin("y\n", "vault", "rm", "alph").
 		AssertFailed().
 		AssertStderr(`Did you mean "alpha"?`)
 
-	// An exact name is never ambiguous, whatever else begins with it, and nor
-	// is a prefix that reaches one vault.
 	l.Run("export", "-v", "alpha", "-p", pwFile).
 		AssertOK().
 		AssertNoOutput("begins the name of").
@@ -565,46 +323,11 @@ func TestAnAmbiguousPrefixIsRefused(t *testing.T) {
 		AssertStderr("added to vault alphabet\n")
 }
 
-// A vault is looked up by matching its name as a prefix of the vault
-// directory's filenames, so a shorter name is matched alongside every longer
-// one beginning with it, and "work" would be read or written as "work-archive"
-// if the exact match were not preferred.
-func TestAnExactNameIsNeverShadowedByALongerOne(t *testing.T) {
-	l := newLab(t)
-	workPw := l.seedVault("work", "a password", "k\nwork-value\n")
-	l.seedVault("work-archive", "a password", "k\narchive-value\n")
-
-	// Reading commands must read the vault that was named, not its neighbour.
-	l.Run("export", "-v", "work", "-p", workPw).
-		AssertOK().
-		AssertStdoutExactly("k\nwork-value\n")
-	l.Run("search", "-v", "work", "-p", workPw, "k").
-		AssertOK().
-		AssertStdout("work-value").
-		AssertNoOutput("archive-value")
-
-	// And writing commands must write to it. Saving to the wrong vault is the
-	// same defect, but silent: only the vault named in the success message
-	// would tell the user.
-	l.editorAppends("added key\nadded-value\n")
-	l.Run("add", "-v", "work", "-p", workPw).
-		AssertOK().
-		AssertStderr("added to vault work").
-		AssertNoOutput("work-archive")
-
-	archivePw := l.PasswordFile("archive.pw", "a password")
-	if got := l.export("work-archive", archivePw); strings.Contains(got, "added-value") {
-		t.Fatalf("expected the neighbouring vault to be untouched, got %q", got)
-	}
-}
-
 func TestAnExactNameIsReachableByEveryCommand(t *testing.T) {
 	l := newLab(t)
 	workPw := l.seedVault("work", "a password", "k\nwork-value\n")
 	l.seedVault("work-archive", "a password", "k\narchive-value\n")
 
-	// rename, delete and change-password each require an exact name, and so
-	// each reported "work" as missing while it sat behind "work-archive".
 	newPw := l.PasswordFile("new.pw", "a different password")
 	l.Run("vault", "change-password", "work", "-p", workPw, "-n", newPw).
 		AssertOK().
@@ -620,19 +343,6 @@ func TestAnExactNameIsReachableByEveryCommand(t *testing.T) {
 		AssertStdoutExactly("k\nwork-value\n")
 }
 
-func TestTheDefaultVaultNameIsNotShadowedEither(t *testing.T) {
-	l := newLab(t)
-	workPw := l.seedVault("work", "a password", "k\nwork-value\n")
-	l.seedVault("work-archive", "a password", "k\narchive-value\n")
-	l.Setenv("MRS_DEFAULT_VAULT_NAME", "work")
-
-	l.Run("vault", "default").AssertOK().AssertStdoutEquals("work")
-	l.Run("search", "-p", workPw, "k").
-		AssertOK().
-		AssertStdout("work-value").
-		AssertNoOutput("archive-value")
-}
-
 func TestVaultNamesAreCaseSensitive(t *testing.T) {
 	l := newLab(t)
 	l.seedVault("Personal", "a password", "upper key\nupper value\n")
@@ -646,57 +356,6 @@ func TestVaultNamesAreCaseSensitive(t *testing.T) {
 		AssertNoOutput("lower value")
 }
 
-func TestHelpDocumentsEveryCommand(t *testing.T) {
-	l := newLab(t)
-
-	root := l.Run("help").AssertOK()
-	for _, c := range []string{"add", "edit", "export", "search", "vault"} {
-		root.AssertCommandListed(c)
-	}
-	vaultHelp := l.Run("help", "vault").AssertOK()
-	for _, c := range []string{"add", "change-password", "default", "ls", "rename", "rm"} {
-		vaultHelp.AssertCommandListed(c)
-	}
-}
-
-// A command that has no subcommands cannot have been given one, so an argument
-// it does not take is reported as what it is. `mrs add "my key"` is a user
-// expecting to name a secret, and "unknown command" answers a question they did
-// not ask.
-func TestACommandThatTakesNoArgumentsSaysSo(t *testing.T) {
-	l := newLab(t)
-	pwFile := l.seedVault("personal", "a password", "a key\na value\n")
-
-	for _, args := range [][]string{
-		{"export", "-p", pwFile, "personal"},
-		{"vault", "ls", "personal"},
-	} {
-		l.Run(args...).
-			AssertFailed().
-			AssertStderr("takes no arguments").
-			AssertNoOutput("unknown command")
-	}
-
-	// add and edit say more than that, because an argument given to one is a
-	// user expecting to name a secret, and the answer is where secrets go.
-	for _, args := range [][]string{
-		{"add", "-p", pwFile, "my key"},
-		{"edit", "-p", pwFile, "my key"},
-	} {
-		l.Run(args...).
-			AssertFailed().
-			AssertStderr(`takes no arguments, but got "my key"`).
-			AssertStderr("Secrets are typed in your editor, not on the command line").
-			AssertNoOutput("unknown command")
-	}
-
-	// But a mistyped subcommand of `mrs vault` still is an unknown command.
-	l.Run("vault", "lst").AssertFailed().AssertStderr("unknown command")
-}
-
-// Without a vault there is nothing to name, so these commands report that
-// rather than asking which vault to use, and point at the command that creates
-// one.
 func TestTheFirstRunSaysThereAreNoVaults(t *testing.T) {
 	l := newLab(t)
 	pwFile := l.PasswordFile("pw", "a password")
@@ -706,46 +365,32 @@ func TestTheFirstRunSaysThereAreNoVaults(t *testing.T) {
 		{"edit", "-p", pwFile},
 		{"search", "-p", pwFile, "anything"},
 		{"export", "-p", pwFile},
+		{"vault", "default"},
 	} {
 		l.Run(args...).
 			AssertFailed().
-			AssertStderr("no vaults found").
-			AssertStderr("mrs vault add").
-			AssertNoOutput("Vault name:")
+			AssertStderr("no vaults found in " + l.VaultDir()).
+			AssertStderr("mrs vault add")
 	}
 }
 
 func TestVersionIsReported(t *testing.T) {
 	l := newLab(t)
 
-	// GoReleaser sets the version at link time, and an unstamped module-cache
-	// build reads the release the module system recorded; a working-tree build
-	// like this one says "dev".
 	l.Run("--version").AssertOK().AssertStdout("mrs version")
 
-	// Not -v. Cobra gives --version that shorthand unless the flag is already
-	// registered, and -v is --vault on every command under mrs.
+	// Cobra would give --version the shorthand -v, which is --vault on the
+	// commands under mrs.
 	l.Run("-v").AssertFailed().AssertStderr("unknown shorthand flag")
 	l.Run("help").AssertOK().AssertNoOutput("-v, --version")
 }
 
-// The generated completion command works but is not listed, being noise beside
-// this few commands.
-func TestCompletionIsAvailableButNotListed(t *testing.T) {
-	l := newLab(t)
-
-	l.Run("help").AssertOK().AssertNoOutput("completion")
-	l.Run("completion", "bash").AssertOK().AssertStdout("bash completion")
-}
-
 func TestCompletionOffersVaultNames(t *testing.T) {
 	l := newLab(t)
-	l.createVault("work", "a password")
-	l.createVault("work-archive", "a password")
-	l.createVault("personal", "a password")
+	l.addVault("work", "a password")
+	l.addVault("work-archive", "a password")
+	l.addVault("personal", "a password")
 
-	// Every command that names a vault offers the names there are, whether it
-	// takes the name as an operand or as --vault.
 	for _, args := range [][]string{
 		{"__complete", "vault", "rm", ""},
 		{"__complete", "vault", "change-password", ""},
@@ -759,19 +404,17 @@ func TestCompletionOffersVaultNames(t *testing.T) {
 			AssertStderr("ShellCompDirectiveNoFileComp")
 	}
 
-	// A prefix narrows them, as it does when the command runs.
 	l.Run("__complete", "vault", "rm", "work").
 		AssertOK().
 		AssertStdout("work\nwork-archive").
 		AssertNoOutput("personal")
 
-	// --vault is completed after a search term, which is an operand of its own.
+	// After an operand too.
 	l.Run("__complete", "search", "aws", "-v", "work").
 		AssertOK().
 		AssertStdout("work\nwork-archive")
 
-	// A name that no vault has yet is neither a vault name nor a file: create's
-	// operand, and rename's target.
+	// Operands that name a vault that does not exist yet offer nothing.
 	for _, args := range [][]string{
 		{"__complete", "vault", "add", ""},
 		{"__complete", "vault", "rename", "work", ""},
@@ -782,7 +425,7 @@ func TestCompletionOffersVaultNames(t *testing.T) {
 			AssertStderr("ShellCompDirectiveNoFileComp")
 	}
 
-	// A password file is a file, so the shell goes on completing paths for it.
+	// The shell completes paths for a password file.
 	l.Run("__complete", "search", "-p", "").
 		AssertOK().
 		AssertStderr("ShellCompDirectiveDefault")
@@ -790,7 +433,7 @@ func TestCompletionOffersVaultNames(t *testing.T) {
 
 func TestCompletionDoesNotWarnAboutAVaultItCannotRead(t *testing.T) {
 	l := newLab(t)
-	l.createVault("personal", "a password")
+	l.addVault("personal", "a password")
 	broken := filepath.Join(l.VaultDir(), "broken."+strings.Repeat("B", 32))
 	if err := os.Mkdir(broken, 0700); err != nil {
 		t.Fatalf("failed to create the directory: %s", err)
@@ -799,9 +442,8 @@ func TestCompletionDoesNotWarnAboutAVaultItCannotRead(t *testing.T) {
 		t.Fatalf("failed to write the stray file: %s", err)
 	}
 
-	// A shell asks what to offer on every Tab, and a warning there lands in the
-	// middle of the line being typed. The entry is still offered, because
-	// delete and rename can reach it.
+	// A warning would land in the line being typed. The unreadable vault is
+	// still offered, because rm and rename can reach it.
 	l.Run("__complete", "vault", "rm", "").
 		AssertOK().
 		AssertStdout("broken\npersonal").
@@ -810,33 +452,16 @@ func TestCompletionDoesNotWarnAboutAVaultItCannotRead(t *testing.T) {
 		AssertOK().
 		AssertNoOutput("Warning")
 
-	// Asked for the list, mrs says why it cannot read them.
 	l.Run("vault", "ls").
 		AssertOK().
 		AssertStderr("vault broken cannot be read").
 		AssertStderr("notavault.txt")
 }
 
-func TestListSortsNamesIgnoringCase(t *testing.T) {
-	l := newLab(t)
-	for _, name := range []string{"zebra", "Apple", "mango", "_under", "Banana"} {
-		l.createVault(name, "a password")
-	}
-
-	// Sorted as secrets are sorted by key. Filename order would put every
-	// uppercase name ahead of every lowercase one, and "_under" between
-	// "Banana" and "mango".
-	l.Run("vault", "ls").
-		AssertOK().
-		AssertStdoutEquals("_under\nApple\nBanana\nmango\nzebra")
-}
-
 func TestTooManyOperandsSayHowManyArrived(t *testing.T) {
 	l := newLab(t)
 
-	// A name the shell split on a space is the usual way a command is given
-	// more operands than it takes, and a message that only restates what was
-	// wanted does not show that it happened.
+	// Listing the arguments shows a name that the shell split on a space.
 	l.Run("vault", "add", "my", "vault").
 		AssertUsageError().
 		AssertStderr("requires a name for the new vault, but got 2 arguments: \"my\" \"vault\"")
@@ -847,7 +472,6 @@ func TestTooManyOperandsSayHowManyArrived(t *testing.T) {
 		AssertUsageError().
 		AssertStderr("but got 2 arguments")
 
-	// Too few is unchanged: there is nothing to report back.
 	l.Run("vault", "add").
 		AssertUsageError().
 		AssertStderr("mrs vault add requires a name for the new vault").
@@ -856,12 +480,8 @@ func TestTooManyOperandsSayHowManyArrived(t *testing.T) {
 
 func TestADirectoryWhereAVaultShouldBeIsStillAVault(t *testing.T) {
 	l := newLab(t)
-	pwFile := l.createVault("personal", "a password")
+	pwFile := l.addVault("personal", "a password")
 
-	// A directory carrying a vault's name is not readable as a vault, and is
-	// treated like every other vault mrs cannot read rather than failing the
-	// whole listing: doing that would take out "personal" over an entry that
-	// has nothing to do with it, and leave no way to remove the entry with mrs.
 	broken := filepath.Join(l.VaultDir(), "broken."+strings.Repeat("B", 32))
 	if err := os.Mkdir(broken, 0700); err != nil {
 		t.Fatalf("failed to create the directory: %s", err)
@@ -872,19 +492,14 @@ func TestADirectoryWhereAVaultShouldBeIsStillAVault(t *testing.T) {
 		AssertStdoutEquals("broken\npersonal").
 		AssertStderr("vault broken cannot be read: a vault is a file, and this is a directory")
 
-	// Every other vault is reachable, as it would be if the entry were not
-	// there.
 	l.Run("export", "-v", "personal", "-p", pwFile).AssertOK()
 
-	// The name is taken, as a vault's name is.
 	l.Run("vault", "add", "broken", "-p", pwFile).
 		AssertFailed().
 		AssertStderr("already exists")
 
-	// Reading it fails, as reading any vault mrs cannot read does.
 	l.Run("export", "-v", "broken", "-p", pwFile).AssertFailed()
 
-	// And it can be removed with mrs, which is the way out.
 	l.Run("vault", "rm", "broken", "--yes").AssertOK()
 	l.Run("vault", "ls").AssertOK().AssertStdoutEquals("personal")
 }

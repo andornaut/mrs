@@ -23,9 +23,7 @@ func TestTheReleaseConfigStampsThisSymbol(t *testing.T) {
 	}
 }
 
-// A build made outside a release must not claim to be one. The hazard is a
-// hand-edited number left behind after a release, which reports the previous
-// version from every working tree until someone edits it again.
+// A build made outside a release must not claim to be one.
 func TestTheUnstampedDefaultIsDev(t *testing.T) {
 	if Version != "dev" {
 		t.Errorf("the unstamped default is %q, want %q", Version, "dev")

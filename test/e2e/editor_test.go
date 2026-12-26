@@ -7,11 +7,9 @@ import (
 	"testing"
 )
 
-// How mrs launches $EDITOR, exercised by execing a real editor process.
-
 func TestEditorPathMayContainSpaces(t *testing.T) {
 	l := newLab(t)
-	pwFile := l.createVault("personal", "a password")
+	pwFile := l.addVault("personal", "a password")
 
 	dir := filepath.Join(l.UserHome, "my editors")
 	if err := os.MkdirAll(dir, 0700); err != nil {
@@ -26,9 +24,7 @@ func TestEditorPathMayContainSpaces(t *testing.T) {
 		t.Fatalf("failed to write %s: %s", spaced, err)
 	}
 
-	// A path with spaces has to be quoted, as a shell would require, and the
-	// argument after it still reaches the editor. Which strings split into
-	// which argv is the table in internal/config.
+	// Other ways to quote are tested in internal/config.
 	l.Setenv("EDITOR", `"`+spaced+`" -n`)
 	l.Setenv("FAKE_EDITOR_EXPECT_ARGS", "-n")
 	l.editorAppends("a key\na value\n")
@@ -42,19 +38,19 @@ func TestEditorPathMayContainSpaces(t *testing.T) {
 
 func TestAMissingEditorIsReportedClearly(t *testing.T) {
 	l := newLab(t)
-	pwFile := l.createVault("personal", "a password")
+	pwFile := l.addVault("personal", "a password")
 	l.Setenv("EDITOR", "no-such-editor-exists")
 
 	// In mrs's own wording, because the error exec returns names the command
-	// too, and a bare substring would pass without mrs naming it.
+	// too.
 	l.Run("edit", "-v", "personal", "-p", pwFile).
 		AssertFailed().
 		AssertStderr(`editor "no-such-editor-exists" failed`)
 }
 
-func TestAFailingEditorLeavesTheVaultUnchanged(t *testing.T) {
+func TestAFailingEditorLeavesTheVaultUnchangedAndNoPlaintext(t *testing.T) {
 	l := newLab(t)
-	pwFile := l.seedVault("personal", "a password", "a key\na value\n")
+	pwFile := l.seedVault("personal", "a password", "a key\nthe-secret-value\n")
 	before := readFile(t, l.VaultPath("personal"))
 
 	l.Setenv("FAKE_EDITOR_MODE", "fail")
@@ -63,36 +59,5 @@ func TestAFailingEditorLeavesTheVaultUnchanged(t *testing.T) {
 	if after := readFile(t, l.VaultPath("personal")); after != before {
 		t.Fatal("expected a failed editor session to leave the vault untouched")
 	}
-	if got := l.export("personal", pwFile); !strings.Contains(got, "a value") {
-		t.Fatalf("expected the secrets to survive, got %q", got)
-	}
-}
-
-func TestVisualIsPreferredToEditor(t *testing.T) {
-	l := newLab(t)
-	pwFile := l.createVault("personal", "a password")
-
-	// $VISUAL first, as git, crontab and sudoedit read them.
-	l.Setenv("VISUAL", editorBin+" --visual")
-	l.Setenv("EDITOR", "no-such-editor-exists")
-	l.Setenv("FAKE_EDITOR_EXPECT_ARGS", "--visual")
-	l.editorAppends("a key\na value\n")
-
-	l.Run("edit", "-v", "personal", "-p", pwFile).AssertOK()
-
-	if got := l.export("personal", pwFile); !strings.Contains(got, "a value") {
-		t.Fatalf("expected the edit to be saved, got %q", got)
-	}
-
-	// An empty $VISUAL is no editor at all, so $EDITOR is what is left.
-	l.Setenv("VISUAL", "")
-	l.Setenv("EDITOR", editorBin+" --editor")
-	l.Setenv("FAKE_EDITOR_EXPECT_ARGS", "--editor")
-	l.editorAppends("b key\nb value\n")
-
-	l.Run("edit", "-v", "personal", "-p", pwFile).AssertOK()
-
-	if got := l.export("personal", pwFile); !strings.Contains(got, "b value") {
-		t.Fatalf("expected the edit to be saved, got %q", got)
-	}
+	assertNoPlaintextUnder(t, l.Temp, "the-secret-value")
 }

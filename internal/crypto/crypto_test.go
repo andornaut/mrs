@@ -36,9 +36,7 @@ func TestWhatEncryptSealsDecryptOpens(t *testing.T) {
 	}
 }
 
-// Decrypt derives a key one way only. A vault sealed under the 4,096 iterations
-// an older release used is not read back, so that no vault is opened at a key
-// derivation weaker than the one mrs writes.
+// No vault is opened at a key derivation weaker than the one mrs writes.
 func TestDecryptRefusesTheOldIterationCount(t *testing.T) {
 	t.Parallel()
 	password := []byte("password")
@@ -60,9 +58,8 @@ func TestDecryptRefusesTheOldIterationCount(t *testing.T) {
 		t.Fatal("expected Decrypt() to refuse a vault sealed at the old iteration count")
 	}
 
-	// Refused, but told apart from a wrong password, which is the same failure
-	// to AES-GCM and the wrong thing to tell the owner of a vault they can
-	// still recover.
+	// To AES-GCM this is the same failure as a wrong password, but the vault can
+	// still be recovered.
 	if !SealedAtOldIterations(encrypted, password, salt) {
 		t.Error("expected the old iteration count to be recognised")
 	}
@@ -71,8 +68,6 @@ func TestDecryptRefusesTheOldIterationCount(t *testing.T) {
 	}
 }
 
-// A vault mrs wrote itself is not mistaken for one at the old count, whatever
-// password is offered for it.
 func TestCurrentCiphertextIsNotTakenForTheOldIterationCount(t *testing.T) {
 	t.Parallel()
 	password := []byte("password")
@@ -130,8 +125,8 @@ func TestEverySaltIsNewAndOfTheLengthAFilenameCarries(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Salt() error: %v", err)
 	}
-	// Exactly, not at least: a vault's filename is <name>.<salt>, and a salt of
-	// any other length is not recognised as one.
+	// Exactly, because a vault's filename with a salt of any other length is not
+	// recognised as one.
 	if len(s1) != minSaltLen {
 		t.Errorf("salt length = %d, want %d", len(s1), minSaltLen)
 	}
@@ -142,10 +137,8 @@ func TestEverySaltIsNewAndOfTheLengthAFilenameCarries(t *testing.T) {
 	}
 }
 
-// SecureCompare answers whether two passwords typed at a prompt agree, which is
-// the only thing standing between a typo and a vault encrypted under a password
-// its owner does not know. Its one job is to say no to everything but an exact
-// match, whatever the two differ by.
+// A mismatch accepted here would encrypt a vault under a password its owner does
+// not know.
 func TestOnlyAnExactMatchIsAcceptedAsTheSamePassword(t *testing.T) {
 	t.Parallel()
 	tests := map[string]struct {
@@ -181,8 +174,6 @@ func TestWipingLeavesEveryByteZero(t *testing.T) {
 	}
 }
 
-// Damage of every shape is refused rather than opened into part of a secret, or
-// into something that looks like one.
 func TestDamagedCiphertextIsRefused(t *testing.T) {
 	t.Parallel()
 	salt, err := Salt()

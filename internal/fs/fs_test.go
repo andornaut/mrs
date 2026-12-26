@@ -5,6 +5,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -30,7 +31,6 @@ func TestAnAtomicWriteLeavesTheContentAndNoTemporaryFile(t *testing.T) {
 		t.Errorf("permissions = %v, expected 0600", info.Mode().Perm())
 	}
 
-	// No temporary files should be left behind
 	matches, err := filepath.Glob(filepath.Join(tmpDir, "*"+TempSuffix))
 	if err != nil {
 		t.Fatal(err)
@@ -40,9 +40,8 @@ func TestAnAtomicWriteLeavesTheContentAndNoTemporaryFile(t *testing.T) {
 	}
 }
 
-// An existing file's mode is kept, but only as far as the owner's bits: a
-// vault left readable by everyone would otherwise stay that way through every
-// save, while a stricter mode the user chose is not undone by one.
+// A save must not leave a vault readable by everyone, nor undo a stricter mode
+// that the user chose.
 func TestAnExistingFilesModeIsKeptOnlyAsFarAsTheOwnersBits(t *testing.T) {
 	tests := []struct {
 		before, want os.FileMode
@@ -79,14 +78,10 @@ func TestAnExistingFilesModeIsKeptOnlyAsFarAsTheOwnersBits(t *testing.T) {
 	}
 }
 
-// A write that fails once the temporary file exists must not leave it behind.
-// A stale ".tmp" beside a vault holds whatever was last written to it, and only
-// the write that made it knows it is no longer wanted.
 func TestAFailedWriteLeavesNoTemporaryFileBehind(t *testing.T) {
 	tmpDir := t.TempDir()
 	p := filepath.Join(tmpDir, "target")
-	// A directory where the file should be, so that the temporary file is
-	// created and written and only the rename onto it fails.
+	// A directory where the file should be makes only the rename fail.
 	if err := os.Mkdir(p, 0700); err != nil {
 		t.Fatal(err)
 	}
@@ -104,10 +99,8 @@ func TestAFailedWriteLeavesNoTemporaryFileBehind(t *testing.T) {
 	}
 }
 
-// A parent directory that cannot be synced is not a failed write. The file was
-// written and renamed and is already visible; only the hardening of that rename
-// against power loss was missed, so the error wraps ErrDirSync and the callers
-// that know a vault was written go on rather than reporting a failed save.
+// The file has been replaced by then, so callers must be able to tell this from a
+// failed write.
 func TestAnUnsyncableParentDirectoryIsReportedAsErrDirSync(t *testing.T) {
 	if os.Geteuid() == 0 {
 		t.Skip("running as root, which permission bits do not restrain")
@@ -129,8 +122,7 @@ func TestAnUnsyncableParentDirectoryIsReportedAsErrDirSync(t *testing.T) {
 	if !errors.Is(err, ErrDirSync) {
 		t.Fatalf("WriteFileAtomic() = %v, want an error wrapping ErrDirSync", err)
 	}
-	// And what stopped the sync, so that the warning a caller prints says which
-	// failure it was rather than only that there was one.
+	// The caller's warning needs the cause too.
 	if !errors.Is(err, os.ErrPermission) {
 		t.Errorf("WriteFileAtomic() = %v, want it to name the permission failure", err)
 	}
@@ -173,9 +165,8 @@ func TestAWriteThroughASymlinkReachesItsTargetAndKeepsTheLink(t *testing.T) {
 	}
 }
 
-// A write replaces the file rather than rewriting it in place: a reader that
-// opened the old file goes on reading the old contents, and never a mixture of
-// old and new or a truncated file.
+// Reads take no lock, so a reader that opened the old file must go on reading the
+// old contents.
 func TestAnAtomicWriteReplacesTheFileRatherThanRewritingIt(t *testing.T) {
 	p := filepath.Join(t.TempDir(), "vault")
 	if err := os.WriteFile(p, []byte("old contents"), 0600); err != nil {
@@ -211,8 +202,7 @@ func TestAnAtomicWriteReplacesTheFileRatherThanRewritingIt(t *testing.T) {
 	}
 }
 
-// The sweep removes only the names WriteFileAtomic's temporary files are given.
-// Beside a symlinked vault's target it runs in a directory of the user's, where
+// Beside a symlinked vault's target, this runs in a directory of the user's, where
 // a file that merely shares the prefix and the suffix is theirs.
 func TestRemoveTempFilesRemovesOnlyAtomicWriteLeftovers(t *testing.T) {
 	dir := t.TempDir()
@@ -246,5 +236,28 @@ func TestRemoveTempFilesRemovesOnlyAtomicWriteLeftovers(t *testing.T) {
 		if _, err := os.Stat(filepath.Join(dir, name)); err != nil {
 			t.Errorf("expected %s to be kept, stat err = %v", name, err)
 		}
+	}
+}
+
+// The target's drive may be unplugged, and a rename over the link would replace
+// it.
+func TestAWriteThroughASymlinkWhoseTargetIsAwayIsRefused(t *testing.T) {
+	dir := t.TempDir()
+	link := filepath.Join(dir, "link")
+	if err := os.Symlink(filepath.Join(dir, "away", "target"), link); err != nil {
+		t.Fatal(err)
+	}
+
+	err := WriteFileAtomic(link, []byte("new"), 0600)
+
+	if !errors.Is(err, os.ErrNotExist) || !strings.Contains(err.Error(), link) {
+		t.Errorf("WriteFileAtomic() = %v, want an error naming %s", err, link)
+	}
+	fi, err := os.Lstat(link)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if fi.Mode()&os.ModeSymlink == 0 {
+		t.Error("the symlink was replaced")
 	}
 }

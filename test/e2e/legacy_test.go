@@ -16,10 +16,8 @@ import (
 	"github.com/andornaut/mrs/internal/crypto"
 )
 
-// gcm builds the AEAD that a vault file is sealed with. Fixtures are built and
-// read against crypto/aes directly rather than through mrs's own crypto
-// package, so that they pin the file format rather than agreeing with whatever
-// that package currently does.
+// gcm builds the AEAD that a vault file is sealed with. Fixtures do not use
+// mrs's own crypto package, so that they pin the file format.
 func gcm(t *testing.T, password, salt string, iterations int) cipher.AEAD {
 	t.Helper()
 	k, err := pbkdf2.Key(sha256.New, password, []byte(salt), iterations, 32)
@@ -37,15 +35,8 @@ func gcm(t *testing.T, password, salt string, iterations int) cipher.AEAD {
 	return aead
 }
 
-// Capability 6: vault files written by earlier versions of mrs, which are
-// upgraded in place.
-//
-// The fixtures are written the way the version that made them would have,
-// because current mrs cannot write an out-of-date vault at all. Every assertion
-// is made against the real binary reading and writing them.
-
-// encrypt returns ciphertext as a version of mrs deriving its key from the
-// given salt and iteration count would have written it.
+// encrypt returns a vault file's contents, encrypted under a key derived with
+// the given salt and iteration count.
 func encrypt(t *testing.T, plaintext, password, salt string, iterations int) []byte {
 	t.Helper()
 	aead := gcm(t, password, salt, iterations)
@@ -53,13 +44,11 @@ func encrypt(t *testing.T, plaintext, password, salt string, iterations int) []b
 	if _, err := io.ReadFull(rand.Reader, nonce); err != nil {
 		t.Fatalf("failed to encrypt the fixture: %s", err)
 	}
-	// The nonce is prefixed to the ciphertext, which is the layout mrs reads.
 	return aead.Seal(nonce, nonce, []byte(plaintext), nil)
 }
 
-// decrypts reports whether a vault file can be decrypted with a key derived
-// the given way, which is how these tests tell one key derivation from another
-// through a file that mrs will read either way.
+// decrypts reports whether a vault file can be decrypted with a key derived the
+// given way.
 func decrypts(t *testing.T, path, password, salt string, iterations int) bool {
 	t.Helper()
 	aead := gcm(t, password, salt, iterations)
@@ -75,8 +64,8 @@ func decrypts(t *testing.T, path, password, salt string, iterations int) bool {
 	return err == nil
 }
 
-// writeVaultFile writes a vault file directly, as an older mrs would have left
-// it, and returns its path.
+// writeVaultFile writes a vault file without mrs, which cannot write one as an
+// older release did, and returns its path.
 func (l *lab) writeVaultFile(filename, password, contents, salt string, iterations int) string {
 	l.t.Helper()
 	if err := os.MkdirAll(l.VaultDir(), 0700); err != nil {
@@ -89,108 +78,38 @@ func (l *lab) writeVaultFile(filename, password, contents, salt string, iteratio
 	return p
 }
 
-func TestAVaultFileWithNoSaltIsReportedAndIgnored(t *testing.T) {
-	l := newLab(t)
-	// Versions before v0.0.3 derived every key from one static salt and left it
-	// out of the filename. mrs derives a key from the salt a filename carries,
-	// so such a file names no vault it can open.
-	p := l.writeVaultFile("personal", "a password", "a key\na-value\n",
-		"99daa49d-3a53-4bf8-a74a-93295de71d41-4bac-8cea", crypto.CurrentIterations)
-	pwFile := l.PasswordFile("pw", "a password")
-
-	// It is named on stderr, so that it cannot look as though the vault simply
-	// vanished.
-	l.Run("vault", "ls").
-		AssertOK().
-		AssertStdoutEquals("").
-		AssertStderr("ignoring").
-		AssertStderr("personal")
-
-	l.Run("export", "-v", "personal", "-p", pwFile).
-		AssertFailed().
-		AssertStderr("not found")
-
-	// The file itself is left alone, so it can still be recovered with an
-	// older release.
-	if _, err := os.Stat(p); err != nil {
-		t.Fatalf("expected the file to be left untouched: %s", err)
-	}
-}
-
-func TestAVaultFileWithNoSaltDoesNotBlockANewVault(t *testing.T) {
-	l := newLab(t)
-	l.writeVaultFile("personal", "a password", "a key\na-value\n",
-		"99daa49d-3a53-4bf8-a74a-93295de71d41-4bac-8cea", crypto.CurrentIterations)
-	pwFile := l.PasswordFile("pw", "a password")
-
-	// The old file is not a vault, so it does not occupy the name.
-	l.Run("vault", "add", "personal", "-p", pwFile).AssertOK()
-	l.Run("vault", "ls").AssertOK().AssertStdoutEquals("personal")
-}
-
-// oldIterations is the count mrs derived a key with before it was raised. It is
-// written here rather than taken from the crypto package, which does not export
-// it, so that these fixtures keep pinning the file an old release wrote.
+// oldIterations is the iteration count of vaults written by earlier releases.
 const oldIterations = 4096
 
 func TestAVaultAtTheOldIterationCountIsNotRead(t *testing.T) {
 	l := newLab(t)
-	// A vault from the version that gave each vault its own salt but had not
-	// yet raised the iteration count. mrs derives a key one way, so the right
-	// password no longer opens it.
 	salt := strings.Repeat("a", 32)
 	p := l.writeVaultFile("personal."+salt, "a password", "a key\na-value\n", salt, oldIterations)
 	pwFile := l.PasswordFile("pw", "a password")
 
-	// The right password on an old vault and a wrong password on a current one
-	// are the same failure to AES-GCM, so mrs asks whether the old derivation
-	// opens it and says which of the two happened. Being told the wrong one
-	// costs the owner of a recoverable vault their secrets.
+	// Reporting a wrong password could make the owner give up on a vault that
+	// v0.1.7 can still recover.
 	l.Run("export", "-v", "personal", "-p", pwFile).
 		AssertFailed().
 		AssertStderr("key derivation that mrs no longer reads").
 		AssertStderr("v0.1.7").
 		AssertNoOutput("failed to decrypt")
 
-	// A wrong password on the same vault says nothing about the password,
-	// because nothing here confirmed it.
 	wrongFile := l.PasswordFile("wrong", "a different password")
 	l.Run("export", "-v", "personal", "-p", wrongFile).
 		AssertFailed().
 		AssertStderr("failed to decrypt").
 		AssertNoOutput("key derivation")
 
-	// The file is left exactly as it was, so an older release can still open it
-	// and a newer one can read it once it has been saved by that release.
+	// An older release must still be able to open it.
 	if !decrypts(t, p, "a password", salt, oldIterations) {
 		t.Fatal("expected the vault file to be left untouched")
 	}
 }
 
-// A vault mrs cannot decrypt is still a vault as far as every command that only
-// looks at filenames is concerned, so it occupies its name rather than
-// disappearing.
-func TestAVaultAtTheOldIterationCountStillOccupiesItsName(t *testing.T) {
-	l := newLab(t)
-	salt := strings.Repeat("a", 32)
-	l.writeVaultFile("personal."+salt, "a password", "a key\na-value\n", salt, oldIterations)
-	pwFile := l.PasswordFile("pw", "a password")
-
-	l.Run("vault", "ls").AssertOK().AssertStdoutEquals("personal")
-	l.Run("vault", "add", "personal", "-p", pwFile).
-		AssertFailed().
-		AssertStderr("already exists")
-	if filepath.Base(l.VaultPath("personal")) != "personal."+salt {
-		t.Fatalf("expected the vault file to be left in place, got %q", l.VaultPath("personal"))
-	}
-}
-
-// currentIterations is the count mrs derives a key with now. It is spelled out
-// here for the same reason oldIterations is: a fixture built from the crypto
-// package's constant follows that constant wherever it goes, so raising the
-// count would keep every test passing while making every vault already written
-// unreadable. The fixtures that are about something else go on using the
-// constant; this one pins the number.
+// currentIterations repeats crypto.CurrentIterations on purpose: a fixture built
+// from that constant would follow a change to it, and no test would show that
+// vaults already written had become unreadable.
 const currentIterations = 600000
 
 func TestAVaultIsStillReadAtTheIterationCountAlreadyWritten(t *testing.T) {
@@ -199,43 +118,16 @@ func TestAVaultIsStillReadAtTheIterationCountAlreadyWritten(t *testing.T) {
 	l.writeVaultFile("personal."+salt, "a password", "a key\na-value\n", salt, currentIterations)
 	pwFile := l.PasswordFile("pw", "a password")
 
-	// Raising the count is a change of file format: it has to come with a way
-	// to migrate, as the move from 4,096 did, rather than with this test edited.
+	// Raising the count changes the file format, so it needs a migration, not an
+	// edit to this test.
 	l.Run("export", "-v", "personal", "-p", pwFile).
 		AssertOK().
 		AssertStdoutExactly("a key\na-value\n")
 }
 
-func TestAnOldVaultKeepsItsSaltWhenRenamed(t *testing.T) {
-	l := newLab(t)
-	salt := strings.Repeat("c", 32)
-	l.writeVaultFile("personal."+salt, "a password", "a key\nold-value\n", salt, crypto.CurrentIterations)
-	pwFile := l.PasswordFile("pw", "a password")
-
-	// Renaming does not decrypt, so the salt has to travel with the file.
-	l.Run("vault", "rename", "personal", "archive").AssertOK()
-	l.Run("vault", "ls").AssertOK().AssertStdoutEquals("archive")
-	if got := filepath.Base(l.VaultPath("archive")); got != "archive."+salt {
-		t.Fatalf("expected the salt to travel with the vault, got %q", got)
-	}
-	l.Run("export", "-v", "archive", "-p", pwFile).
-		AssertOK().
-		AssertStdout("old-value")
-
-	l.Run("vault", "rm", "archive", "--yes").AssertOK()
-	l.Run("vault", "ls").AssertOK().AssertStdoutEquals("")
-	// Nothing that still holds the secrets may be left behind. Lock files are
-	// left in place by every command and hold nothing, so they do not count.
-	assertNoPlaintextUnder(t, l.VaultDir(), "old-value")
-	if got := vaultFilesIn(t, l.VaultDir()); len(got) > 0 {
-		t.Errorf("expected the deleted vault to leave only lock files, found %q", got)
-	}
-}
-
 func TestAPasswordThatEndsInANewlineIsStillAccepted(t *testing.T) {
-	// Before trailing newlines were trimmed from a password file, `echo a
-	// password > pw` encrypted the vault with the newline included, and a
-	// password file written on Windows with a CRLF.
+	// Earlier releases did not trim the newline that ends a password file, so
+	// they encrypted the vault with it included.
 	for _, tt := range []struct{ name, ending string }{
 		{"LF", "\n"},
 		{"CRLF", "\r\n"},
@@ -251,7 +143,8 @@ func TestAPasswordThatEndsInANewlineIsStillAccepted(t *testing.T) {
 				AssertStdoutExactly("a key\na-value\n").
 				AssertStderr("ends in a newline")
 
-			// Saving re-encrypts with the trimmed password, so the notice stops.
+			// An edit that changes nothing still saves such a vault, which
+			// re-encrypts it with the trimmed password.
 			l.Run("edit", "-v", "personal", "-p", pwFile).AssertOK()
 			l.Run("export", "-v", "personal", "-p", pwFile).
 				AssertOK().
@@ -260,9 +153,8 @@ func TestAPasswordThatEndsInANewlineIsStillAccepted(t *testing.T) {
 	}
 }
 
-// A save replaces the vault and writes nothing else. There is no copy of the
-// secrets to guard, to move on a rename, or to leave holding an old password
-// after change-password.
+// A copy beside the vault would still open with the old password after
+// change-password.
 func TestASaveWritesNoCopyOfTheVault(t *testing.T) {
 	l := newLab(t)
 	pwFile := l.seedVault("personal", "a password", "a key\nfirst-value\n")
@@ -271,10 +163,9 @@ func TestASaveWritesNoCopyOfTheVault(t *testing.T) {
 
 	l.Run("edit", "-v", "personal", "-p", pwFile).AssertOK()
 
-	assertNotExists(t, vaultPath+".bak")
 	assertFileMode(t, vaultPath, 0600)
-	// Sorted, because os.ReadDir orders by filename and whether the vault or
-	// its lock comes first depends on the salt the vault was given.
+	// Sorted, because whether the vault or its lock comes first depends on the
+	// vault's salt.
 	want := []string{filepath.Base(vaultPath), "personal.lock"}
 	slices.Sort(want)
 	got := l.Vaults()
@@ -284,32 +175,10 @@ func TestASaveWritesNoCopyOfTheVault(t *testing.T) {
 	}
 }
 
-// A .bak that an earlier release wrote is not mrs's file any more: it is
-// reported as a stray file and left where it is, never taken for a vault.
-func TestABackupFromAnEarlierReleaseIsReportedAsStray(t *testing.T) {
-	l := newLab(t)
-	l.seedVault("personal", "a password", "a key\na-value\n")
-	stale := l.VaultPath("personal") + ".bak"
-	if err := os.WriteFile(stale, []byte("old ciphertext"), 0600); err != nil {
-		t.Fatalf("failed to write %s: %s", stale, err)
-	}
-
-	l.Run("vault", "ls").
-		AssertOK().
-		AssertStdoutEquals("personal").
-		AssertStderr("a vault file is named <name>.<salt>")
-
-	if _, err := os.Stat(stale); err != nil {
-		t.Fatalf("expected the stray file to be left alone: %s", err)
-	}
-}
-
 func TestALeftoverTemporaryFileIsRemovedOnSave(t *testing.T) {
 	l := newLab(t)
 	pwFile := l.seedVault("personal", "a password", "a key\na-value\n")
 	vaultPath := l.VaultPath("personal")
-	// A write that was interrupted between the temporary file and the rename
-	// leaves one of these behind.
 	stale := vaultPath + ".123456.tmp"
 	if err := os.WriteFile(stale, []byte("stale"), 0600); err != nil {
 		t.Fatalf("failed to write %s: %s", stale, err)

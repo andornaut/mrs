@@ -1,26 +1,21 @@
 package fs
 
 import (
-	"errors"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 )
 
-// resetTempDir forgets the temporary directory, so that the next call creates a
-// new one.
+// resetTempDir forgets the temporary directory, so that the next call creates one
+// where this test's MRS_TEMP says.
 func resetTempDir() {
 	tempDirMu.Lock()
 	defer tempDirMu.Unlock()
 	tempDir = ""
-	errTempDir = nil
-	tempDirDone = false
 }
 
 func TestATemporaryFileIsWrittenReadableOnlyByItsOwner(t *testing.T) {
-	// The temp dir is remembered for the process, so a previous test's must be
-	// forgotten for this one's MRS_TEMP to be read.
 	resetTempDir()
 	t.Cleanup(resetTempDir)
 	tmpRoot := t.TempDir()
@@ -33,7 +28,6 @@ func TestATemporaryFileIsWrittenReadableOnlyByItsOwner(t *testing.T) {
 	}
 	defer func() { _ = os.Remove(path) }()
 
-	// Verify content
 	got, err := os.ReadFile(path)
 	if err != nil {
 		t.Fatal(err)
@@ -42,7 +36,6 @@ func TestATemporaryFileIsWrittenReadableOnlyByItsOwner(t *testing.T) {
 		t.Errorf("WriteTempFile() content = %v, expected %v", string(got), content)
 	}
 
-	// Verify permissions
 	info, err := os.Stat(path)
 	if err != nil {
 		t.Fatal(err)
@@ -52,10 +45,6 @@ func TestATemporaryFileIsWrittenReadableOnlyByItsOwner(t *testing.T) {
 	}
 }
 
-// A run that decrypted nothing created no temporary directory, and its cleanup
-// must not create one either: asking for the directory in order to remove it
-// would make one on every such run, and would report a directory that could not
-// be created as secrets left on disk.
 func TestCleanupOfARunThatDecryptedNothingCreatesNoTempDir(t *testing.T) {
 	resetTempDir()
 	t.Cleanup(resetTempDir)
@@ -75,9 +64,7 @@ func TestCleanupOfARunThatDecryptedNothingCreatesNoTempDir(t *testing.T) {
 	}
 }
 
-// The temporary directory is created once and remembered: a second caller gets
-// the same directory, and cleanup reads what was created without creating one.
-// A directory per call would be a directory the cleanup on exit never removes.
+// The cleanup on exit removes only one directory.
 func TestTheTempDirIsCreatedOnceAndRememberedForCleanup(t *testing.T) {
 	resetTempDir()
 	t.Cleanup(resetTempDir)
@@ -102,10 +89,8 @@ func TestTheTempDirIsCreatedOnceAndRememberedForCleanup(t *testing.T) {
 	}
 }
 
-// A directory that could not be created stays that way for the run: a later
-// caller gets the same failure even once the cause is gone, and cleanup has
-// nothing to remove, so it must not report secrets left on disk.
-func TestATempDirThatCouldNotBeCreatedIsRememberedAndLeavesNothingToRemove(t *testing.T) {
+// An error from the cleanup would be reported as secrets left on disk.
+func TestATempDirThatCouldNotBeCreatedLeavesNothingToRemove(t *testing.T) {
 	resetTempDir()
 	t.Cleanup(resetTempDir)
 	base := t.TempDir()
@@ -115,15 +100,11 @@ func TestATempDirThatCouldNotBeCreatedIsRememberedAndLeavesNothingToRemove(t *te
 		t.Fatal(err)
 	}
 
-	_, first := getTempDir()
-	if first == nil {
+	if _, err := getTempDir(); err == nil {
 		t.Fatal("getTempDir() = <nil>, want a failure where a file is in the way")
 	}
 	if err := os.Remove(blocker); err != nil {
 		t.Fatal(err)
-	}
-	if _, second := getTempDir(); !errors.Is(second, first) {
-		t.Errorf("getTempDir() error = %v, want the first failure %v", second, first)
 	}
 	if err := RemoveTempDir(); err != nil {
 		t.Errorf("RemoveTempDir() error = %v, want none", err)
@@ -133,9 +114,8 @@ func TestATempDirThatCouldNotBeCreatedIsRememberedAndLeavesNothingToRemove(t *te
 	}
 }
 
-// The directory the per-run directories sit in must be this user's own: one
-// that another user made first, or a symlink someone put in its place, would
-// let them swap the directory holding plaintext for one of their own.
+// Another user who made the parent directory first, or put a symlink in its place,
+// could swap the directory holding plaintext for one of their own.
 func TestTheTempDirParentMustBeAPrivateDirectory(t *testing.T) {
 	t.Run("A parent open to others is narrowed", func(t *testing.T) {
 		resetTempDir()
@@ -146,8 +126,8 @@ func TestTheTempDirParentMustBeAPrivateDirectory(t *testing.T) {
 		if err := os.Mkdir(parent, 0705); err != nil {
 			t.Fatal(err)
 		}
-		// The umask may have narrowed the Mkdir. Open to others and not to the
-		// group, so that clearing only the group's bits would leave it open.
+		// Set here because the umask narrows Mkdir's mode. Open to others and not
+		// to the group, so that clearing only the group's bits would fail.
 		if err := os.Chmod(parent, 0705); err != nil {
 			t.Fatal(err)
 		}

@@ -1,6 +1,7 @@
 package e2e
 
 import (
+	"bufio"
 	"bytes"
 	"fmt"
 	"io"
@@ -17,14 +18,10 @@ import (
 	"golang.org/x/term"
 )
 
-// Capability 11: the questions mrs asks, answered. Every other test drives mrs
-// through a pipe, where there is nobody to ask and a confirmation is reported
-// as unanswerable rather than put. These run it on a pseudo-terminal instead,
-// which is the only way to reach the answer itself.
+// These tests run mrs on a pseudo-terminal, without which it asks nothing.
 
-// ttyResult is the outcome of a run on a terminal. Its output is one stream,
-// because that is what a terminal is: stdout and stderr arrive interleaved, and
-// the answer the test typed is echoed back among them.
+// ttyResult is the outcome of a run on a terminal. Output holds stdout and
+// stderr interleaved, and the echo of the answer the test typed.
 type ttyResult struct {
 	t        *testing.T
 	Args     []string
@@ -32,16 +29,15 @@ type ttyResult struct {
 	ExitCode int
 }
 
-// RunTTY runs mrs with a pseudo-terminal for its standard streams and answer
-// waiting to be read. The answer is written before mrs starts reading, which
-// the terminal holds until it does.
+// RunTTY runs mrs with a pseudo-terminal for its standard streams, which holds
+// answer until mrs reads it.
 func (l *lab) RunTTY(answer string, args ...string) *ttyResult {
 	l.t.Helper()
 	return l.runTTY(nil, answer, args...)
 }
 
-// runTTY is the shared core of RunTTY and runTTYDiverting: configure, when not
-// nil, adjusts the command before it is given the terminal.
+// runTTY is RunTTY with configure, which when not nil adjusts the command before
+// it is given the terminal.
 func (l *lab) runTTY(configure func(*exec.Cmd), answer string, args ...string) *ttyResult {
 	l.t.Helper()
 	cmd := l.configured(exec.Command(mrsBin, args...))
@@ -59,13 +55,13 @@ func (l *lab) runTTY(configure func(*exec.Cmd), answer string, args ...string) *
 		l.t.Fatalf("failed to write %q to the terminal: %s", answer, err)
 	}
 
-	// Drained in the background, so that mrs cannot block writing to a
-	// terminal nobody is reading.
+	// In the background, so that mrs cannot block writing to a terminal nobody
+	// reads.
 	out := make(chan string, 1)
 	go func() {
 		var buf bytes.Buffer
-		// The master side reports EIO rather than EOF once the child is gone,
-		// so whatever was read before the error is the whole of the output.
+		// The error is ignored because Linux reports EIO, not EOF, once the
+		// child is gone.
 		_, _ = io.Copy(&buf, f)
 		out <- buf.String()
 	}()
@@ -76,10 +72,8 @@ func (l *lab) runTTY(configure func(*exec.Cmd), answer string, args ...string) *
 	return &ttyResult{t: l.t, Args: args, Output: <-out, ExitCode: cmd.ProcessState.ExitCode()}
 }
 
-// waitOrKill waits for mrs to end, killing it after 30 seconds so that a run
-// that never ends fails in its own test rather than holding the package until
-// the test binary's own timeout kills it ten minutes later. It reports whether
-// mrs ended on its own, so the caller fails with what only it knows.
+// waitOrKill waits for mrs to end, killing it after 30 seconds, and reports
+// whether it ended on its own.
 func waitOrKill(cmd *exec.Cmd) bool {
 	done := make(chan struct{})
 	go func() { defer close(done); _ = cmd.Wait() }()
@@ -97,7 +91,6 @@ func (r *ttyResult) describe() string {
 	return fmt.Sprintf("mrs %s\nexit: %d\noutput:\n%s", strings.Join(r.Args, " "), r.ExitCode, r.Output)
 }
 
-// AssertOK asserts that mrs exited successfully.
 func (r *ttyResult) AssertOK() *ttyResult {
 	r.t.Helper()
 	if r.ExitCode != 0 {
@@ -115,7 +108,6 @@ func (r *ttyResult) AssertFailed() *ttyResult {
 	return r
 }
 
-// AssertOutput asserts that the terminal received the given substring.
 func (r *ttyResult) AssertOutput(want string) *ttyResult {
 	r.t.Helper()
 	if !strings.Contains(r.Output, want) {
@@ -124,7 +116,6 @@ func (r *ttyResult) AssertOutput(want string) *ttyResult {
 	return r
 }
 
-// AssertNoOutput asserts that the terminal received no such substring.
 func (r *ttyResult) AssertNoOutput(unwanted string) *ttyResult {
 	r.t.Helper()
 	if strings.Contains(r.Output, unwanted) {
@@ -133,16 +124,15 @@ func (r *ttyResult) AssertNoOutput(unwanted string) *ttyResult {
 	return r
 }
 
-// Declining is a normal outcome, so mrs says so and exits 0. Answering "y" is
-// tested alongside it, because a Confirm that always answered no would satisfy
-// the first half on its own.
+// Declining is a normal outcome, so mrs exits 0. Answering "y" is tested too, so
+// that a Confirm that always answers no fails.
 func TestDeleteIsCancelledByAnAnswerOfNo(t *testing.T) {
 	l := newLab(t)
-	l.createVault("personal", "a password")
+	l.addVault("personal", "a password")
 
 	l.RunTTY("n\n", "vault", "rm", "personal").
 		AssertOK().
-		AssertOutput("Delete vault personal? (y/n) [n]: ").
+		AssertOutput("Delete vault personal? [y/N]: ").
 		AssertOutput("Cancelled").
 		AssertNoOutput("Deleted vault")
 	l.Run("vault", "ls").AssertOK().AssertStdoutEquals("personal")
@@ -162,7 +152,7 @@ func TestEmptyingAVaultIsCancelledByAnAnswerOfNo(t *testing.T) {
 
 	l.RunTTY("n\n", "edit", "-v", "personal", "-p", pwFile).
 		AssertOK().
-		AssertOutput("This will remove all 2 secrets from vault personal. Continue? (y/n) [n]: ").
+		AssertOutput("Delete 2 secrets, leaving vault personal empty? [y/N]: ").
 		AssertOutput("Cancelled").
 		AssertNoOutput("Saved changes")
 	l.Run("export", "-v", "personal", "-p", pwFile).AssertOK().AssertStdoutExactly(contents)
@@ -174,8 +164,34 @@ func TestEmptyingAVaultIsCancelledByAnAnswerOfNo(t *testing.T) {
 	l.Run("export", "-v", "personal", "-p", pwFile).AssertOK().AssertStdoutEquals("")
 }
 
-// A password mrs will not accept is refused after one entry rather than after
-// two: nothing asks the user to confirm a password it has already rejected.
+// A signal waits for a save, but not for the answer to the question before it:
+// the user deleted every secret, so there is no text to lose.
+func TestASignalAtTheEmptyingConfirmationDoesNotWaitForAnAnswer(t *testing.T) {
+	l := newLab(t)
+	pwFile := l.seedVault("personal", "a password", "a key\na value\n")
+	l.Setenv("FAKE_EDITOR_MODE", "clear")
+
+	cmd := l.configured(exec.Command(mrsBin, "edit", "-v", "personal", "-p", pwFile))
+	f, err := pty.Start(cmd)
+	if err != nil {
+		t.Fatalf("failed to start mrs on a terminal: %s", err)
+	}
+	defer func() { _ = f.Close() }()
+	if out, err := bufio.NewReader(f).ReadString('?'); err != nil {
+		t.Fatalf("expected a confirmation, got %q: %s", out, err)
+	}
+	if err := cmd.Process.Signal(syscall.SIGTERM); err != nil {
+		t.Fatalf("failed to signal mrs: %s", err)
+	}
+	waitForExit(t, cmd)
+	if got, want := cmd.ProcessState.ExitCode(), 128+int(syscall.SIGTERM); got != want {
+		t.Errorf("expected exit %d, got %d", want, got)
+	}
+	if got := l.export("personal", pwFile); got != "a key\na value\n" {
+		t.Errorf("expected the vault to be unchanged, got %q", got)
+	}
+}
+
 func TestATypedPasswordIsCheckedBeforeItIsConfirmed(t *testing.T) {
 	l := newLab(t)
 
@@ -185,15 +201,14 @@ func TestATypedPasswordIsCheckedBeforeItIsConfirmed(t *testing.T) {
 		AssertNoOutput("Confirm password")
 	l.Run("vault", "ls").AssertOK().AssertStdoutEquals("")
 
-	// The confirmation is still asked for a password that could be accepted.
 	l.RunTTY("a good password\na good password\n", "vault", "add", "personal").
 		AssertOK().
 		AssertOutput("Confirm password").
 		AssertOutput("Added vault personal")
 }
 
-// A password is typed twice and the two must agree: a typo would otherwise
-// encrypt the vault under a password its owner does not know.
+// A typo would otherwise encrypt the vault under a password its owner does not
+// know.
 func TestTwoTypedPasswordsThatDisagreeAreRefused(t *testing.T) {
 	l := newLab(t)
 
@@ -208,7 +223,7 @@ func TestTwoTypedPasswordsThatDisagreeAreRefused(t *testing.T) {
 // change-password asks for two passwords, so the one it refused is named.
 func TestARefusedNewPasswordIsNamed(t *testing.T) {
 	l := newLab(t)
-	l.createVault("personal", "a password")
+	l.addVault("personal", "a password")
 
 	l.RunTTY("a password\nshort\n", "vault", "change-password", "personal").
 		AssertFailed().
@@ -216,42 +231,44 @@ func TestARefusedNewPasswordIsNamed(t *testing.T) {
 		AssertNoOutput("Confirm password")
 }
 
-// The current password is checked before a new one is asked for, so that a
-// mistyped one costs no further typing.
 func TestAWrongCurrentPasswordIsRefusedBeforeANewOneIsAskedFor(t *testing.T) {
 	l := newLab(t)
-	l.createVault("personal", "a password")
+	l.addVault("personal", "a password")
 
 	l.RunTTY("wrong password\n", "vault", "change-password", "personal").
 		AssertFailed().
-		AssertOutput("failed to decrypt vault personal").
+		AssertOutput("failed to decrypt vault personal: the password is wrong").
 		AssertNoOutput("New password")
 }
 
-// Prompts go to the terminal, not to stderr: redirecting stderr must not leave
-// mrs waiting for a password with nothing on screen.
-func TestPromptsGoToTheTerminalNotToStderr(t *testing.T) {
+// Redirecting stderr must not leave mrs waiting for a password with nothing on
+// screen, and redirecting stdout must capture the secrets alone.
+func TestPromptsGoToTheTerminalWhateverIsRedirected(t *testing.T) {
 	l := newLab(t)
 	l.seedVault("personal", "a password", "a key\na value\n")
+	stdout, stderr := filepath.Join(l.UserHome, "stdout"), filepath.Join(l.UserHome, "stderr")
 
-	stderr := filepath.Join(l.UserHome, "stderr")
-	r := l.runTTYDiverting(divertStderr, stderr, "a password\n", "export", "-v", "personal")
-	r.AssertOK()
-	if !strings.Contains(r.Output, "Vault password") {
-		t.Errorf("expected the prompt on the terminal, got %q", r.describe())
+	r := l.runTTYDiverting(func(cmd *exec.Cmd, f *os.File) {
+		cmd.Stdout = f
+		errFile, err := os.Create(stderr)
+		if err != nil {
+			t.Fatalf("failed to create %s: %s", stderr, err)
+		}
+		t.Cleanup(func() { _ = errFile.Close() })
+		cmd.Stderr = errFile
+	}, stdout, "a password\n", "export", "-v", "personal")
+
+	r.AssertOK().AssertOutput("Password for vault personal")
+	if got := readFile(t, stdout); got != "a key\na value\n" {
+		t.Errorf("expected the secrets alone on stdout, got %q", got)
 	}
-	if got := readFile(t, stderr); strings.Contains(got, "Vault password") {
-		t.Errorf("expected no prompt on stderr, got %q", got)
-	}
-	// The secrets still reach stdout, which the terminal carries here.
-	if !strings.Contains(r.Output, "a value") {
-		t.Errorf("expected the secrets on stdout, got %q", r.describe())
+	if got := readFile(t, stderr); got != "" {
+		t.Errorf("expected nothing on stderr, got %q", got)
 	}
 }
 
-// runTTYDiverting runs mrs on a terminal with one of its output streams sent
-// to a file instead, which is what a caller writing "2> log" or "> log" does.
-// divert is handed the command and the file, and wires up the one it is about.
+// runTTYDiverting is RunTTY with an output stream redirected to a new file at
+// path, which divert assigns to the command.
 func (l *lab) runTTYDiverting(divert func(*exec.Cmd, *os.File), path, answer string, args ...string) *ttyResult {
 	l.t.Helper()
 	f, err := os.Create(path)
@@ -264,17 +281,11 @@ func (l *lab) runTTYDiverting(divert func(*exec.Cmd, *os.File), path, answer str
 }
 
 func divertStdout(cmd *exec.Cmd, f *os.File) { cmd.Stdout = f }
-func divertStderr(cmd *exec.Cmd, f *os.File) { cmd.Stderr = f }
 
-// An editor draws its screen on the terminal, not on whatever stdout was
-// redirected to. Without this, `mrs edit > log` puts the editor's screen in the
-// log and hands the editor a stdout that is not a terminal, which the default
-// editor refuses outright.
+// `mrs edit > log` must not draw the editor's screen into the log.
 func TestTheEditorIsGivenTheTerminalNotARedirectedStdout(t *testing.T) {
 	l := newLab(t)
 	pwFile := l.seedVault("personal", "a password", "a key\na value\n")
-	// An editor that writes to its own stdout and changes nothing, so that
-	// where those bytes land is the whole of what this test is about.
 	l.Setenv("EDITOR", "sh -c 'echo EDITOR-DREW-THIS'")
 
 	log := filepath.Join(l.UserHome, "log")
@@ -289,9 +300,8 @@ func TestTheEditorIsGivenTheTerminalNotARedirectedStdout(t *testing.T) {
 	}
 }
 
-// A password prompt switches echo off, and a signal that ends mrs while one is
-// open must put it back: the shell mrs returns to would otherwise echo nothing
-// of what is typed.
+// A password prompt switches echo off. A signal that ends mrs must switch it back
+// on, or the shell would not show what is typed.
 func TestASignalAtThePasswordPromptRestoresTheTerminal(t *testing.T) {
 	l := newLab(t)
 	l.seedVault("personal", "a password", "a key\na value\n")
@@ -307,16 +317,14 @@ func TestASignalAtThePasswordPromptRestoresTheTerminal(t *testing.T) {
 		{"SIGQUIT", syscall.SIGQUIT, 131},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			// The terminal is opened before mrs is started, so that its
-			// settings are read as they were before a prompt could change
-			// them. Starting first and reading afterwards races the prompt.
+			// Opened before mrs starts, so that its settings are read before the
+			// prompt changes them.
 			ptmx, tty, err := pty.Open()
 			if err != nil {
 				t.Fatalf("failed to open a terminal: %s", err)
 			}
 			defer func() { _ = ptmx.Close() }()
-			// The two ends of a pty share one set of terminal settings, so the
-			// master sees what mrs does to the terminal from the other side.
+			// The two ends of a pty share one set of terminal settings.
 			fd := int(ptmx.Fd())
 			before := terminalState(t, fd)
 
@@ -329,13 +337,10 @@ func TestASignalAtThePasswordPromptRestoresTheTerminal(t *testing.T) {
 			// Closed here, so that the master sees the child go.
 			_ = tty.Close()
 
-			// Drained in the background, so that mrs cannot block writing to a
-			// terminal nobody is reading, as RunTTY drains it for the same
-			// reason. Reading the settings is an ioctl and does not compete
-			// with the bytes being read here.
+			// So that mrs cannot block writing to a terminal nobody reads.
 			go func() { _, _ = io.Copy(io.Discard, ptmx) }()
 
-			// Wait for the prompt, which is where the settings change.
+			// The prompt changes the settings.
 			waitForTerminalState(t, fd, func(s string) bool { return s != before })
 			if err := cmd.Process.Signal(tt.sig); err != nil {
 				t.Fatalf("failed to signal mrs: %s", err)
@@ -349,9 +354,9 @@ func TestASignalAtThePasswordPromptRestoresTheTerminal(t *testing.T) {
 	}
 }
 
-// Ctrl-Z at a password prompt stops mrs with echo off, and the shell puts its
-// own settings back, with echo on, while mrs is stopped. Resuming must switch
-// echo off again, or the rest of the password is shown as it is typed.
+// While Ctrl-Z has mrs stopped at a password prompt, the shell switches echo back
+// on. Resuming must switch it off again, or the password is shown as it is
+// typed.
 func TestAPasswordPromptResumedAfterAStopHidesTheInputAgain(t *testing.T) {
 	l := newLab(t)
 	l.seedVault("personal", "a password", "a key\na value\n")
@@ -394,7 +399,7 @@ func TestAPasswordPromptResumedAfterAStopHidesTheInputAgain(t *testing.T) {
 	prompts := func() int {
 		mu.Lock()
 		defer mu.Unlock()
-		return strings.Count(output.String(), "Vault password:")
+		return strings.Count(output.String(), "Password for vault personal:")
 	}
 
 	waitForTerminalState(t, fd, func(s string) bool { return s != before })
@@ -412,14 +417,12 @@ func TestAPasswordPromptResumedAfterAStopHidesTheInputAgain(t *testing.T) {
 	}
 
 	waitForTerminalState(t, fd, func(s string) bool { return s == prompting })
-	// The prompt is asked again, since the shell's output since the stop has
-	// scrolled it out of the line being typed on.
+	// Asked again, because the shell has written below the first prompt.
 	waitFor(t, 10*time.Second, func() bool { return prompts() >= 2 }, "the prompt was not asked again")
 	_ = cmd.Process.Signal(syscall.SIGINT)
 	waitForExit(t, cmd)
 }
 
-// waitForExit waits for a signalled mrs to end.
 func waitForExit(t *testing.T, cmd *exec.Cmd) {
 	t.Helper()
 	if !waitOrKill(cmd) {
@@ -427,9 +430,8 @@ func waitForExit(t *testing.T, cmd *exec.Cmd) {
 	}
 }
 
-// terminalState returns the terminal's settings in a form that can be compared.
-// term.State holds them in an opaque struct, so it is rendered rather than
-// examined: the test asks whether they came back, not which of them changed.
+// terminalState returns the terminal's settings as a string that can be
+// compared, because term.State does not export them.
 func terminalState(t *testing.T, fd int) string {
 	t.Helper()
 	state, err := term.GetState(fd)
@@ -439,11 +441,48 @@ func terminalState(t *testing.T, fd int) string {
 	return fmt.Sprintf("%+v", *state)
 }
 
-// waitForTerminalState waits for the terminal's settings to satisfy want.
-// Polled, because mrs changes them in its own time and there is nothing to wait
-// on but the terminal itself.
 func waitForTerminalState(t *testing.T, fd int, want func(string) bool) {
 	t.Helper()
 	waitFor(t, 10*time.Second, func() bool { return want(terminalState(t, fd)) },
 		"the terminal settings did not reach the expected state")
+}
+
+// Ctrl-C and Ctrl-\ reach every process on the terminal, so one pressed to
+// stop a command run from the editor reaches mrs as well. It must not end mrs,
+// which would remove the file being edited.
+func TestAnInterruptKeyPressedInTheEditorDoesNotEndTheSession(t *testing.T) {
+	for _, tt := range []struct {
+		name string
+		code int
+	}{
+		{"INT", 130},
+		{"QUIT", 131},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			l := newLab(t)
+			pwFile := l.seedVault("personal", "a password", "a key\na value\n")
+
+			// "kill 0" signals the process group, as the terminal does. The
+			// sleep gives mrs the time to act on the signal while it can still
+			// tell that the editor is running.
+			survives := l.WriteFile("survives.sh",
+				"trap '' "+tt.name+"; kill -"+tt.name+" 0; sleep 1; printf 'b key\\nb value\\n' >> \"$1\"\n")
+			l.Setenv("EDITOR", "sh "+survives)
+			l.RunTTY("", "add", "-v", "personal", "-p", pwFile).
+				AssertOK().
+				AssertOutput("1 secret added")
+
+			// An editor that the key does end still ends mrs, with the status
+			// of the signal.
+			dies := l.WriteFile("dies.sh", "kill -"+tt.name+" $$\n")
+			l.Setenv("EDITOR", "sh "+dies)
+			if r := l.RunTTY("", "add", "-v", "personal", "-p", pwFile); r.ExitCode != tt.code {
+				t.Fatalf("expected exit %d\n%s", tt.code, r.describe())
+			}
+
+			if got := l.export("personal", pwFile); got != "a key\na value\n\nb key\nb value\n" {
+				t.Fatalf("expected the first session alone to be saved, got %q", got)
+			}
+		})
+	}
 }

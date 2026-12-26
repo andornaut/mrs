@@ -10,14 +10,20 @@ import (
 	"github.com/andornaut/mrs/internal/crypto"
 )
 
-// GivenOrPromptPassword returns a vault's current password, from a file or
-// from one prompt. The caller is responsible for wiping the returned slice.
-func GivenOrPromptPassword(passwordFile string) ([]byte, error) {
-	return givenOrPrompt(passwordFile, "Vault password", "--password-file")
+// vaultPasswordPrompt names the vault, so that a user who named it by prefix,
+// or not at all, sees which one was chosen before typing its password.
+func vaultPasswordPrompt(vaultName string) string {
+	return "Password for vault " + vaultName
+}
+
+// GivenOrPromptPassword returns the current password of the vault a report
+// calls vaultName, from a file or from one prompt. The caller wipes it.
+func GivenOrPromptPassword(vaultName, passwordFile string) ([]byte, error) {
+	return givenOrPrompt(passwordFile, vaultPasswordPrompt(vaultName), "--password-file")
 }
 
 // givenOrPrompt reads the password from passwordFile when one was given, and
-// otherwise prompts for it, naming flag where there is no terminal to ask on.
+// otherwise prompts for it. An error for a missing terminal names flag.
 func givenOrPrompt(passwordFile, msg, flag string) ([]byte, error) {
 	if passwordFile != "" {
 		return readPasswordFile(passwordFile)
@@ -29,27 +35,22 @@ func givenOrPrompt(passwordFile, msg, flag string) ([]byte, error) {
 	return p, nil
 }
 
-// GivenOrPromptConfirmedPassword returns the password for a vault being
-// created, from a file or from two prompts that must agree. validate refuses a
-// password the caller will not accept.
-func GivenOrPromptConfirmedPassword(validate func([]byte) error, passwordFile string) ([]byte, error) {
-	return givenOrPromptConfirmed(validate, passwordFile, "Vault password", "--password-file")
+// GivenOrPromptConfirmedPassword returns the password for a new vault, from a
+// file or from two prompts that must agree. validate refuses a password the
+// caller will not accept. The caller wipes the returned slice.
+func GivenOrPromptConfirmedPassword(validate func([]byte) error, vaultName, passwordFile string) ([]byte, error) {
+	return givenOrPromptConfirmed(validate, passwordFile, vaultPasswordPrompt(vaultName), "--password-file")
 }
 
-// GivenOrPromptNewPassword returns the password a vault is being changed to,
-// from a file or from two prompts that must agree. validate refuses a password
-// the caller will not accept.
+// GivenOrPromptNewPassword is GivenOrPromptConfirmedPassword for the password a
+// vault is being changed to.
 func GivenOrPromptNewPassword(validate func([]byte) error, newPasswordFile string) ([]byte, error) {
 	return givenOrPromptConfirmed(validate, newPasswordFile, "New password", "--new-password-file")
 }
 
-// givenOrPromptConfirmed takes validate rather than calling into the vault
-// package, which would make prompt depend on it to ask a question.
-//
-// A typed password is checked before it is asked for a second time: a password
-// mrs will not accept is refused after one entry rather than after two. A
-// password read from a file is checked as soon as it is read, before anything
-// else is asked for. The caller checks again, which is the answer that counts.
+// givenOrPromptConfirmed calls validate before it asks for confirmation, so that
+// nobody types a refused password twice. validate is a parameter so that this
+// package does not depend on the vault package.
 func givenOrPromptConfirmed(validate func([]byte) error, passwordFile, msg, flag string) ([]byte, error) {
 	p, err := givenOrPrompt(passwordFile, msg, flag)
 	if err != nil {
@@ -60,7 +61,6 @@ func givenOrPromptConfirmed(validate func([]byte) error, passwordFile, msg, flag
 		return nil, validateErr
 	}
 	if passwordFile != "" {
-		// A password from a file needs no confirmation: it was not typed.
 		return p, nil
 	}
 	c, err := askPassword("Confirm password")
@@ -77,11 +77,8 @@ func givenOrPromptConfirmed(validate func([]byte) error, passwordFile, msg, flag
 	return p, nil
 }
 
-// withFlagHint names the flag that supplies a password where mrs cannot ask for
-// one, whether because stdin is not a terminal or because there is no terminal
-// to ask on. The prompt itself cannot name it, because which flag applies
-// depends on which password is being asked for: --password-file supplies a
-// vault's current password and cannot supply the one it is being changed to.
+// withFlagHint adds to an error for a missing terminal the flag that supplies
+// the password instead.
 func withFlagHint(err error, flag string) error {
 	if errors.Is(err, errNoTerminal) || errors.Is(err, errNoPrompt) {
 		return fmt.Errorf("%w. Use %s to supply the password", err, flag)
@@ -89,14 +86,12 @@ func withFlagHint(err error, flag string) error {
 	return err
 }
 
-// maxPasswordFileLen is the most a password file may hold. A password is a
-// line, so this is generous; it bounds a device or FIFO that never ends, which
-// would otherwise be read until memory runs out.
+// maxPasswordFileLen bounds the read of a device or FIFO that never ends.
 const maxPasswordFileLen = 4096
 
-// readPasswordFile reads a password into one buffer sized up front, so that no
-// growing read leaves an unwipeable copy of it behind. The caller is
-// responsible for wiping the returned slice.
+// readPasswordFile reads a password into one buffer sized up front, because a
+// growing read would leave copies that cannot be wiped. The caller wipes the
+// returned slice.
 func readPasswordFile(passwordFile string) ([]byte, error) {
 	f, err := os.Open(passwordFile)
 	if err != nil {
@@ -113,7 +108,11 @@ func readPasswordFile(passwordFile string) ([]byte, error) {
 		crypto.Wipe(buf)
 		return nil, fmt.Errorf("password file %q holds more than %d bytes", passwordFile, maxPasswordFileLen)
 	}
-	// Trim trailing newlines, which editors and `echo` append, to match what
-	// the interactive password prompt returns.
-	return bytes.TrimRight(buf[:n], "\r\n"), nil
+	// Editors and `echo` append a newline that is not part of the password.
+	p := bytes.TrimRight(buf[:n], "\r\n")
+	// Otherwise reported as a wrong password, without naming the file.
+	if len(p) == 0 {
+		return nil, fmt.Errorf("password file %q is empty", passwordFile)
+	}
+	return p, nil
 }

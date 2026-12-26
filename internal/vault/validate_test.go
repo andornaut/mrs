@@ -18,6 +18,10 @@ func TestAVaultNameIsAnAsciiWordWithinTheLengthLimit(t *testing.T) {
 		{"my vault", false},
 		{"my.vault", false},
 		{"vault/../../etc/passwd", false},
+		{"/etc/passwd", false},
+		{".hidden", false},
+		{"~", false},
+		{"*", false},
 		{"vault!", false},
 		{"café", false},
 		// A name is bounded so that its filename, with a salt and a suffix,
@@ -60,9 +64,6 @@ func TestAPasswordNeedsEightCharactersAndNoNewline(t *testing.T) {
 	}
 }
 
-// A password long enough to pass the length rule but holding a newline is
-// refused for the newline, so that the error names what is actually wrong with
-// it rather than reporting a ten character password as too short.
 func TestValidatePasswordNamesANewlineRatherThanTheLength(t *testing.T) {
 	err := ValidatePassword([]byte("abc\ndefghij"))
 	if err == nil {
@@ -79,8 +80,7 @@ func TestOnlyAFilenameCarryingASaltNamesAVault(t *testing.T) {
 		name    string
 		isValid bool
 	}{
-		// A key is derived from the salt in the filename, so a name without
-		// one names no vault this version of mrs can open.
+		// The key is derived from the salt in the filename.
 		{"vault", false},
 		{"vault." + salt, true},
 		{"vault-1." + salt, true},
@@ -89,8 +89,7 @@ func TestOnlyAFilenameCarryingASaltNamesAVault(t *testing.T) {
 		{"." + salt, false},
 		{"invalid name." + salt, false},
 		{"vault.invalid salt!", false},
-		// A salt-shaped segment is required, so unrelated files in the vault
-		// directory are not mistaken for vaults.
+		// Unrelated files must not be taken for vaults.
 		{"README.md", false},
 		{"notes.txt", false},
 		{"vault.tooshort", false},

@@ -7,21 +7,16 @@ import (
 	"testing"
 )
 
-// Capability 7: where mrs puts things. Every other test pins MRS_HOME and
-// MRS_TEMP at a lab directory, so the environment variables mrs falls back to
-// when they are absent are exercised only here.
+// Which variable wins over which is tested in internal/config.
 
-// editorStat is what the fake editor saw while the plaintext file was open. It
-// is captured from inside the session, because mrs removes the file and its
-// directory before it exits.
+// editorStat is what the fake editor saw while the plaintext file was open.
 type editorStat struct {
 	FileMode string
 	DirMode  string
 	Path     string
 }
 
-// editSession runs an edit and reports where mrs put the plaintext file it
-// handed the editor, and how exposed that file was while it was there.
+// editSession runs an edit and returns what the fake editor saw.
 func (l *lab) editSession(name, pwFile string) editorStat {
 	l.t.Helper()
 	statFile := filepath.Join(filepath.Dir(l.Home), "editor-stat")
@@ -50,25 +45,6 @@ func (l *lab) editSession(name, pwFile string) editorStat {
 	return s
 }
 
-// vaultFilesIn returns the vault files in a directory, ignoring the lock files
-// that every command leaves behind.
-func vaultFilesIn(t *testing.T, dir string) []string {
-	t.Helper()
-	entries, err := os.ReadDir(dir)
-	if err != nil {
-		t.Fatalf("failed to read %s: %s", dir, err)
-	}
-	var names []string
-	for _, e := range entries {
-		if !strings.HasSuffix(e.Name(), ".lock") {
-			names = append(names, e.Name())
-		}
-	}
-	return names
-}
-
-// assertDirMode asserts that a path is a directory with the given permission
-// bits.
 func assertDirMode(t *testing.T, p string, want os.FileMode) {
 	t.Helper()
 	fi, err := os.Stat(p)
@@ -81,56 +57,6 @@ func assertDirMode(t *testing.T, p string, want os.FileMode) {
 	assertFileMode(t, p, want)
 }
 
-func TestVaultsAreStoredUnderMrsHome(t *testing.T) {
-	l := newLab(t)
-	l.createVault("personal", "a password")
-
-	// The directory is created on demand, and holds secrets, so it is private.
-	assertDirMode(t, l.VaultDir(), 0700)
-	if got := l.VaultPath("personal"); filepath.Dir(got) != l.VaultDir() {
-		t.Fatalf("expected the vault under %s, got %s", l.VaultDir(), got)
-	}
-}
-
-func TestMrsHomeIsCreatedOnDemand(t *testing.T) {
-	l := newLab(t)
-	// A path several levels below anything that exists, as a fresh machine or
-	// a new value of MRS_HOME would give.
-	home := filepath.Join(l.UserHome, "a", "b", "c", "mrs")
-	l.Setenv("MRS_HOME", home)
-
-	l.Run("vault", "add", "personal", "-p", l.PasswordFile("pw", "a password")).AssertOK()
-
-	assertDirMode(t, filepath.Join(home, "vaults"), 0700)
-}
-
-func TestXdgDataHomeIsUsedWhenMrsHomeIsUnset(t *testing.T) {
-	l := newLab(t)
-	xdg := filepath.Join(l.UserHome, "xdg-data")
-	l.Unsetenv("MRS_HOME")
-	l.Setenv("XDG_DATA_HOME", xdg)
-
-	l.Run("vault", "add", "personal", "-p", l.PasswordFile("pw", "a password")).AssertOK()
-
-	vaults := filepath.Join(xdg, "mrs", "vaults")
-	assertDirMode(t, vaults, 0700)
-	if got := vaultFilesIn(t, vaults); len(got) != 1 {
-		t.Fatalf("expected one vault under %s, got %v", vaults, got)
-	}
-}
-
-func TestMrsHomeWinsOverXdgDataHome(t *testing.T) {
-	l := newLab(t)
-	xdg := filepath.Join(l.UserHome, "xdg-data")
-	l.Setenv("XDG_DATA_HOME", xdg)
-
-	l.createVault("personal", "a password")
-
-	// MRS_HOME is the more specific setting, so it is the one that applies.
-	l.Run("vault", "ls").AssertOK().AssertStdoutEquals("personal")
-	assertNotExists(t, filepath.Join(xdg, "mrs"))
-}
-
 func TestTheHomeDirectoryIsUsedWhenNothingElseIsSet(t *testing.T) {
 	l := newLab(t)
 	l.Unsetenv("MRS_HOME")
@@ -138,7 +64,6 @@ func TestTheHomeDirectoryIsUsedWhenNothingElseIsSet(t *testing.T) {
 
 	l.Run("vault", "add", "personal", "-p", l.PasswordFile("pw", "a password")).AssertOK()
 
-	// The documented default, below $HOME rather than anywhere absolute.
 	assertDirMode(t, filepath.Join(l.UserHome, ".local", "share", "mrs", "vaults"), 0700)
 }
 
@@ -148,8 +73,6 @@ func TestAnUnusableHomeIsReportedByEveryCommand(t *testing.T) {
 	notADir := l.WriteFile("not-a-dir", "")
 	l.Setenv("MRS_HOME", notADir)
 
-	// Whichever command the user reaches for, the answer names the problem
-	// rather than reporting an empty or missing vault.
 	for _, args := range [][]string{
 		{"vault", "ls"},
 		{"vault", "default"},
@@ -170,75 +93,17 @@ func TestPlaintextIsEditedUnderMrsTemp(t *testing.T) {
 	if !strings.HasPrefix(s.Path, l.Temp) {
 		t.Fatalf("expected the decrypted file under MRS_TEMP (%s), got %q", l.Temp, s.Path)
 	}
-	// Neither the plaintext nor the directory it sits in may be readable by
-	// anyone else while the editor has it open.
 	if s.FileMode != "0600" {
 		t.Fatalf("expected the decrypted file to be readable only by its owner, got %q", s.FileMode)
 	}
 	if s.DirMode != "0700" {
 		t.Fatalf("expected the decrypted file's directory to be private, got %q", s.DirMode)
 	}
-	// mrs makes a fresh directory per run rather than editing in the shared one.
 	if filepath.Dir(s.Path) == l.Temp {
 		t.Fatalf("expected a directory of its own below %s, got %q", l.Temp, s.Path)
 	}
-	// The directory those per-run directories sit in is private too, so that
-	// the names of the sessions mrs has run are not there to be listed.
+	// The parent of the per-run directories is private too.
 	assertDirMode(t, filepath.Join(l.Temp, "mrs"), 0700)
-}
-
-func TestXdgRuntimeDirIsUsedWhenMrsTempIsUnset(t *testing.T) {
-	l := newLab(t)
-	pwFile := l.seedVault("personal", "a password", "a key\na value\n")
-	runtimeDir := filepath.Join(l.UserHome, "xdg-runtime")
-	if err := os.MkdirAll(runtimeDir, 0700); err != nil {
-		t.Fatalf("failed to create %s: %s", runtimeDir, err)
-	}
-	l.Unsetenv("MRS_TEMP")
-	l.Setenv("XDG_RUNTIME_DIR", runtimeDir)
-
-	s := l.editSession("personal", pwFile)
-
-	// XDG_RUNTIME_DIR is preferred over the system temporary directory,
-	// because it is already private to the user and cleared on logout.
-	if !strings.HasPrefix(s.Path, filepath.Join(runtimeDir, "mrs")) {
-		t.Fatalf("expected the decrypted file under %s, got %q", runtimeDir, s.Path)
-	}
-}
-
-func TestTheSystemTemporaryDirectoryIsTheLastResort(t *testing.T) {
-	l := newLab(t)
-	pwFile := l.seedVault("personal", "a password", "a key\na value\n")
-	tmp := filepath.Join(l.UserHome, "system-tmp")
-	if err := os.MkdirAll(tmp, 0700); err != nil {
-		t.Fatalf("failed to create %s: %s", tmp, err)
-	}
-	l.Unsetenv("MRS_TEMP")
-	l.Unsetenv("XDG_RUNTIME_DIR")
-	l.Setenv("TMPDIR", tmp)
-
-	s := l.editSession("personal", pwFile)
-
-	if !strings.HasPrefix(s.Path, filepath.Join(tmp, "mrs")) {
-		t.Fatalf("expected the decrypted file under %s, got %q", tmp, s.Path)
-	}
-}
-
-func TestMrsTempWinsOverXdgRuntimeDir(t *testing.T) {
-	l := newLab(t)
-	pwFile := l.seedVault("personal", "a password", "a key\na value\n")
-	runtimeDir := filepath.Join(l.UserHome, "xdg-runtime")
-	if err := os.MkdirAll(runtimeDir, 0700); err != nil {
-		t.Fatalf("failed to create %s: %s", runtimeDir, err)
-	}
-	l.Setenv("XDG_RUNTIME_DIR", runtimeDir)
-
-	s := l.editSession("personal", pwFile)
-
-	if !strings.HasPrefix(s.Path, l.Temp) {
-		t.Fatalf("expected MRS_TEMP (%s) to win, got %q", l.Temp, s.Path)
-	}
-	assertNotExists(t, filepath.Join(runtimeDir, "mrs"))
 }
 
 func TestAnUnusableTempIsReported(t *testing.T) {
@@ -247,8 +112,7 @@ func TestAnUnusableTempIsReported(t *testing.T) {
 	notADir := l.WriteFile("not-a-dir", "")
 	l.Setenv("MRS_TEMP", notADir)
 
-	// An edit cannot write the plaintext anywhere, so it must fail rather than
-	// fall back to somewhere less private.
+	// It must not fall back to somewhere less private.
 	l.Run("edit", "-v", "personal", "-p", pwFile).
 		AssertFailed().
 		AssertStderr("not a directory").
@@ -266,8 +130,7 @@ func TestTheDefaultVaultNameSelectsAmongSeveral(t *testing.T) {
 	l.seedVault("home", "a password", "home key\nhome-value\n")
 	l.Setenv("MRS_DEFAULT_VAULT_NAME", "work")
 
-	// With no -v, the configured vault is the one that is used, not the first
-	// in the directory, which would be "home".
+	// "home" is the first in the directory.
 	l.Run("vault", "default").AssertOK().AssertStdoutEquals("work")
 	l.Run("search", "-p", workPw, "work").AssertOK().AssertStdout("work-value")
 
@@ -280,34 +143,21 @@ func TestTheDefaultVaultNameSelectsAmongSeveral(t *testing.T) {
 
 func TestTheVaultSubcommandsRequireANamedVault(t *testing.T) {
 	l := newLab(t)
-	pwFile := l.seedVault("work", "a password", "work key\nwork-value\n")
+	pwFile := l.addVault("work", "a password")
 	l.Setenv("MRS_DEFAULT_VAULT_NAME", "work")
 
-	// A vault that is about to be changed is named by an operand: the
-	// configured default is not enough to re-key or delete by.
 	for _, args := range [][]string{
 		{"vault", "change-password", "-p", pwFile},
 		{"vault", "rm"},
 	} {
 		l.Run(args...).AssertUsageError().AssertStderr("requires the name of a vault")
 	}
-
-	// Naming it on the command line works.
-	l.Run("vault", "change-password", "work", "-p", pwFile, "-n", pwFile).
-		AssertOK().
-		AssertStderr("Changed password of vault work")
-
-	// export only reads, so it resolves the default the way search does.
-	l.Run("export", "-p", pwFile).AssertOK().AssertStdout("work-value")
-	l.Run("export", "-v", "work", "-p", pwFile).AssertOK().AssertStdout("work-value")
 }
 
 func TestTheOnlyVaultIsUsedWhenNoneIsNamed(t *testing.T) {
 	l := newLab(t)
 	pwFile := l.seedVault("solo", "a password", "a key\nsolo-value\n")
 
-	// With one vault and nothing configured, there is nothing to disambiguate,
-	// so add, edit and search use it rather than asking which.
 	l.Run("search", "-p", pwFile, "a key").AssertOK().AssertStdout("solo-value")
 	l.Run("edit", "-p", pwFile).AssertOK().AssertStderr("vault solo")
 }
@@ -327,9 +177,7 @@ func TestTheDefaultVaultNameMustNameAVaultExactly(t *testing.T) {
 	l := newLab(t)
 	l.seedVault("personal", "a password", "a key\na value\n")
 
-	// A prefix is accepted on the command line, but a name written into a shell
-	// profile is read on every run and looked at almost never, so it has to
-	// name a vault exactly.
+	// Unlike --vault, which accepts "pers".
 	for _, name := range []string{"pers", "personal2", "absent"} {
 		l.Setenv("MRS_DEFAULT_VAULT_NAME", name)
 		l.Run("vault", "default").
@@ -349,49 +197,59 @@ func TestEachRunGetsItsOwnTemporaryDirectory(t *testing.T) {
 	first := l.editSession("personal", pwFile)
 	second := l.editSession("personal", pwFile)
 
-	// Two runs must not share a path, so that one cannot read or clobber the
-	// other's plaintext.
 	if filepath.Dir(first.Path) == filepath.Dir(second.Path) {
 		t.Fatalf("expected each run its own directory, got %q twice", filepath.Dir(first.Path))
 	}
-	// And neither survives the run that made it.
 	assertNotExists(t, first.Path)
 	assertNotExists(t, second.Path)
 	assertNoPlaintextUnder(t, l.Temp, "a value")
 }
 
-// Whatever goes wrong, stdout stays empty, so a caller redirecting it captures
-// secrets or nothing at all.
-func TestNothingButDataIsEverWrittenToStdout(t *testing.T) {
+// Exit status 1 is a failure, 2 a wrong invocation and 3 a search that matched
+// nothing. stdout stays empty, so that a caller redirecting it captures secrets
+// or nothing.
+func TestAFailureHasItsExitCodeAndIsReportedOnStderrAlone(t *testing.T) {
 	l := newLab(t)
 	pwFile := l.seedVault("work", "a password", "a key\nthe-secret-value\n")
 	wrong := l.PasswordFile("wrong.pw", "not the password")
 	absent := filepath.Join(l.UserHome, "absent")
 
-	failures := map[string][]string{
-		"unknown command":       {"bogus"},
-		"unknown subcommand":    {"vault", "bogus"},
-		"unknown flag":          {"vault", "ls", "--bogus"},
-		"missing vault":         {"export", "-v", "nope", "-p", pwFile},
-		"wrong password":        {"export", "-v", "work", "-p", wrong},
-		"missing password file": {"export", "-v", "work", "-p", absent},
-		"no answer to confirm":  {"vault", "rm", "work"},
-		"no password to read":   {"export", "-v", "work"},
-		"search without a term": {"search", "-v", "work", "-p", pwFile},
-		"invalid pattern":       {"search", "-v", "work", "-p", pwFile, "["},
-		"search found nothing":  {"search", "-v", "work", "-p", pwFile, "zzz"},
-		"duplicate vault":       {"vault", "add", "work", "-p", pwFile},
-		"invalid vault name":    {"vault", "add", "bad name", "-p", pwFile},
-		"weak password":         {"vault", "add", "new", "-p", l.PasswordFile("short.pw", "short")},
-		"rename missing source": {"vault", "rename", "nope", "other"},
-		"rename too few args":   {"vault", "rename", "onlyone"},
-		"delete missing vault":  {"vault", "rm", "nope"},
-		"prefix cannot delete":  {"vault", "rm", "wor"},
-		"prefix cannot re-key":  {"vault", "change-password", "wor", "-p", pwFile},
-	}
-	for desc, args := range failures {
-		t.Run(desc, func(t *testing.T) {
-			r := l.with(t).Run(args...).AssertFailed()
+	for _, c := range []struct {
+		desc string
+		args []string
+		want int
+	}{
+		{"missing vault", []string{"export", "-v", "nope", "-p", pwFile}, 1},
+		{"wrong password", []string{"export", "-v", "work", "-p", wrong}, 1},
+		{"missing password file", []string{"export", "-v", "work", "-p", absent}, 1},
+		{"no password to read", []string{"export", "-v", "work"}, 1},
+		{"no answer to confirm", []string{"vault", "rm", "work"}, 1},
+		{"invalid pattern", []string{"search", "-v", "work", "-p", pwFile, "["}, 1},
+		{"duplicate vault", []string{"vault", "add", "work", "-p", pwFile}, 1},
+		{"invalid vault name", []string{"vault", "add", "bad name", "-p", pwFile}, 1},
+		{"weak password", []string{"vault", "add", "new", "-p", l.PasswordFile("short.pw", "short")}, 1},
+		{"rename missing source", []string{"vault", "rename", "nope", "other"}, 1},
+		{"delete missing vault", []string{"vault", "rm", "nope"}, 1},
+		{"prefix cannot delete", []string{"vault", "rm", "wor"}, 1},
+		{"prefix cannot re-key", []string{"vault", "change-password", "wor", "-p", pwFile}, 1},
+		{"no command", nil, 2},
+		{"unknown command", []string{"bogus"}, 2},
+		{"no subcommand", []string{"vault"}, 2},
+		{"unknown subcommand", []string{"vault", "bogus"}, 2},
+		{"unknown flag", []string{"vault", "ls", "--bogus"}, 2},
+		{"operand ls does not take", []string{"vault", "ls", "extra"}, 2},
+		{"operand export does not take", []string{"export", "-p", pwFile, "work"}, 2},
+		{"operand add does not take", []string{"add", "-p", pwFile, "my key"}, 2},
+		{"operand edit does not take", []string{"edit", "-p", pwFile, "my key"}, 2},
+		{"rename too few args", []string{"vault", "rename", "onlyone"}, 2},
+		{"search without a term", []string{"search", "-v", "work", "-p", pwFile}, 2},
+		{"search found nothing", []string{"search", "-v", "work", "-p", pwFile, "zzz"}, 3},
+	} {
+		t.Run(c.desc, func(t *testing.T) {
+			r := l.with(t).Run(c.args...)
+			if r.ExitCode != c.want {
+				t.Errorf("expected exit %d\n%s", c.want, r.describe())
+			}
 			if r.Stdout != "" {
 				t.Errorf("expected nothing on stdout, got %q", r.Stdout)
 			}
@@ -402,41 +260,6 @@ func TestNothingButDataIsEverWrittenToStdout(t *testing.T) {
 	}
 }
 
-// 2 is kept for a wrong invocation and 3 for a search that matched nothing, so
-// that a script can tell those apart from a command that ran and failed.
-func TestExitCodesDistinguishUsageFromFailureFromNoMatch(t *testing.T) {
-	l := newLab(t)
-	pwFile := l.seedVault("work", "a password", "a key\na value\n")
-
-	for _, c := range []struct {
-		desc string
-		args []string
-		want int
-	}{
-		{"a search that matched", []string{"search", "-v", "work", "-p", pwFile, "a key"}, 0},
-		{"a command that worked", []string{"vault", "ls"}, 0},
-		{"a vault that is not there", []string{"search", "-v", "nope", "-p", pwFile, "a key"}, 1},
-		{"a password that is wrong", []string{"export", "-v", "work", "-p", l.PasswordFile("wrong.pw", "not the password")}, 1},
-		{"a confirmation nobody can answer", []string{"vault", "rm", "work"}, 1},
-		{"a flag that is not there", []string{"vault", "ls", "--bogus"}, 2},
-		{"a command that is not there", []string{"bogus"}, 2},
-		{"no command at all", []string{}, 2},
-		{"a command group with no command", []string{"vault"}, 2},
-		{"a subcommand that is not there", []string{"vault", "bogus"}, 2},
-		{"an argument a command does not take", []string{"vault", "ls", "extra"}, 2},
-		{"a search with nothing to search for", []string{"search", "-v", "work", "-p", pwFile}, 2},
-		{"a search that matched nothing", []string{"search", "-v", "work", "-p", pwFile, "zzz"}, 3},
-	} {
-		t.Run(c.desc, func(t *testing.T) {
-			if r := l.with(t).Run(c.args...); r.ExitCode != c.want {
-				t.Errorf("expected exit %d, got %d\n%s", c.want, r.ExitCode, r.describe())
-			}
-		})
-	}
-}
-
-// The same rule on the success path: stdout carries the vault names, paths and
-// secrets a caller consumes, and every report of what happened goes to stderr.
 func TestOnlyDataIsWrittenToStdoutWhenACommandSucceeds(t *testing.T) {
 	l := newLab(t)
 	pwFile := l.seedVault("work", "a password", "a key\na value\n")
@@ -469,8 +292,6 @@ func TestOnlyDataIsWrittenToStdoutWhenACommandSucceeds(t *testing.T) {
 	}
 }
 
-// Which of several vaults a secret belongs in is not guessed at on the user's
-// behalf, so the commands that resolve a default ask to be told.
 func TestSeveralVaultsWithNoDefaultAreNotGuessedBetween(t *testing.T) {
 	l := newLab(t)
 	pwFile := l.seedVault("work", "a password", "a key\na value\n")
@@ -489,15 +310,11 @@ func TestSeveralVaultsWithNoDefaultAreNotGuessedBetween(t *testing.T) {
 			AssertStderr("MRS_DEFAULT_VAULT_NAME")
 	}
 
-	// Naming one, or configuring one, answers it.
 	l.Run("export", "-v", "work", "-p", pwFile).AssertOK().AssertStdout("a value")
 	l.Setenv("MRS_DEFAULT_VAULT_NAME", "work")
 	l.Run("export", "-p", pwFile).AssertOK().AssertStdout("a value")
 }
 
-// A wrong invocation is answered with the usage that would have been right. A
-// command that ran and failed is not: by then the reader knows how to type it
-// and needs to know what went wrong. Help asked for by name is not a failure.
 func TestUsageIsPrintedForAWrongInvocationOnly(t *testing.T) {
 	l := newLab(t)
 	pwFile := l.seedVault("work", "a password", "a key\na value\n")
@@ -516,17 +333,30 @@ func TestUsageIsPrintedForAWrongInvocationOnly(t *testing.T) {
 		}
 	}
 
-	// A failure that reached the vault has nothing to do with how it was typed.
 	l.Run("export", "-v", "nope", "-p", pwFile).
 		AssertFailed().
 		AssertNoOutput("Usage:")
 
-	// Help asked for by name goes to stdout and reports success, so that
-	// `mrs --help | less` works.
+	// Help that was asked for goes to stdout, so that `mrs --help | less` works.
 	for _, args := range [][]string{{"--help"}, {"vault", "--help"}, {"help"}} {
 		r := l.Run(args...).AssertOK().AssertStdout("Available Commands:")
 		if r.Stderr != "" {
 			t.Errorf("mrs %v wrote %q to stderr, want the help on stdout", args, r.Stderr)
 		}
+	}
+}
+
+// The editor runs in the directory of the file it is given, so a relative path
+// to that file would name nothing.
+func TestARelativeTempDirectoryReachesTheEditor(t *testing.T) {
+	l := newLab(t)
+	pwFile := l.addVault("personal", "a password")
+	l.Setenv("MRS_TEMP", "relative-temp")
+	l.editorWrites("a key\na value\n")
+
+	l.Run("edit", "-v", "personal", "-p", pwFile).AssertOK()
+
+	if got := l.export("personal", pwFile); got != "a key\na value\n" {
+		t.Fatalf("expected the edit to be saved, got %q", got)
 	}
 }
