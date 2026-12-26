@@ -68,20 +68,16 @@ jobs:
         if: runner.os == 'Linux'
         shell: bash
         run: |
-          source tests/container/stock
-          stock_begin "$PWD"
-          STOCK_NETWORK=bridge stock_run "golang:$(awk '$1 == "go" {print $2; exit}' go.mod)" -- sh tests/container/go build
-          stock_finish
+          GO_IMAGE="golang:$(awk '$1 == "go" {print $2; exit}' go.mod)" \
+            ./tests/container/check-stock build
 
       - name: Run tests
         if: runner.os == 'Linux'
         shell: bash
         run: |
-          source tests/container/stock
-          stock_begin "$PWD"
           output=$(mktemp -d)
-          STOCK_OUTPUT_DIR="$output" STOCK_NETWORK=bridge stock_run "golang:$(awk '$1 == "go" {print $2; exit}' go.mod)" -- sh tests/container/go test
-          stock_finish
+          STOCK_OUTPUT_DIR="$output" GO_IMAGE="golang:$(awk '$1 == "go" {print $2; exit}' go.mod)" \
+            ./tests/container/check-stock test
           cp "$output/coverage.txt" coverage.txt
 
       - name: Run native macOS checks
