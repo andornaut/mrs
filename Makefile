@@ -40,7 +40,7 @@ clean:
 
 install: $(TARGET)
 	sudo mkdir -p "$(DESTDIR)$(BINPREFIX)"
-	sudo cp -pf $(TARGET) "$(DESTDIR)$(BINPREFIX)/"
+	sudo install -m 755 $(TARGET) "$(DESTDIR)$(BINPREFIX)/"
 
 test:
 	go test -v -race -coverprofile=coverage.txt -covermode=atomic ./...
