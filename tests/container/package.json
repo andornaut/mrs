@@ -1,6 +1,10 @@
 {
   "name": "project-check-tools",
   "private": true,
+  "scripts": {
+    "lint:node": "cd \"$INIT_CWD\" && prettier --check .",
+    "lint:markdown": "cd \"$INIT_CWD\" && markdownlint-cli2"
+  },
   "dependencies": {
     "markdownlint-cli2": "0.25.0",
     "prettier": "3.10.3"

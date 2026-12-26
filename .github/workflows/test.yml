@@ -66,18 +66,14 @@ jobs:
 
       - name: Build
         if: runner.os == 'Linux'
-        shell: bash
-        run: |
-          GO_IMAGE="golang:$(awk '$1 == "go" {print $2; exit}' go.mod)" \
-            ./tests/container/check-stock build
+        run: make check-build
 
       - name: Run tests
         if: runner.os == 'Linux'
-        shell: bash
         run: |
           output=$(mktemp -d)
-          STOCK_OUTPUT_DIR="$output" GO_IMAGE="golang:$(awk '$1 == "go" {print $2; exit}' go.mod)" \
-            ./tests/container/check-stock test
+          export STOCK_OUTPUT_DIR="$output"
+          make check-test
           cp "$output/coverage.txt" coverage.txt
 
       - name: Run native macOS checks
@@ -130,7 +126,4 @@ jobs:
           version: v29.10.2
 
       - name: Run lint gate
-        shell: bash
-        run: |
-          GO_IMAGE="golang:$(awk '$1 == "go" {print $2; exit}' go.mod)" \
-            ./tests/container/check-stock lint
+        run: make check-lint
