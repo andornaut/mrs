@@ -1,8 +1,16 @@
 {
-  "schema": 3,
-  "apps": {
+  "schema": 4,
+  "projects": {
     "mrs": {
       "path": "."
+    }
+  },
+  "launch": {
+    "mode": "bypass",
+    "harnesses": {
+      "claude": {
+        "remoteControl": true
+      }
     }
   }
 }
